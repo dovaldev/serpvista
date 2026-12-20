@@ -12,6 +12,14 @@ pub type Result<T> = std::result::Result<T, String>;
 pub struct Data {
     pub tracks: Vec<Track>,
     #[serde(default)]
+    pub audits: Vec<crate::competition::Audit>,
+    #[serde(default)]
+    pub audits_off: bool,
+    #[serde(default)]
+    pub auditing: Option<(Query, i64)>,
+    #[serde(default)]
+    pub login_required: bool,
+    #[serde(default)]
     pub domains: Vec<String>,
     pub history: Vec<Scan>,
     pub interval: u32,
@@ -149,8 +157,9 @@ impl Data {
     pub fn resume(&mut self) {
         self.paused = false;
         self.blocked = None;
+        self.login_required = false;
         for t in &mut self.tracks {
-            if t.error == VERIFY {
+            if t.error == VERIFY || t.error == LOGIN {
                 t.last = 0;
                 t.error.clear()
             }
@@ -346,9 +355,10 @@ pub fn tick(root: &Path) -> Result<()> {
                 d.record(q, p.hits, false)
             }
             Err(e) => {
-                let blocked = e == VERIFY;
+                let blocked = e == VERIFY || e == LOGIN;
                 if blocked {
                     d.paused = true;
+                    d.login_required = e == LOGIN;
                     d.blocked = Some(q.clone());
                     d.next_at = now + 300;
                 } else if p.retries == 0 {

@@ -17,6 +17,10 @@ menuplist="$HOME/Library/LaunchAgents/$menulabel.plist"
 if launchctl print "$domain/$menulabel" >/dev/null 2>&1; then
  launchctl bootout "$domain/$menulabel"
 fi
+auditlabel=com.dovaldev.serpvista.competition
+auditplist="$HOME/Library/LaunchAgents/$auditlabel.plist"
+if launchctl print "$domain/$auditlabel" >/dev/null 2>&1; then launchctl bootout "$domain/$auditlabel"; fi
+if [[ -e "$auditplist" ]]; then mv "$auditplist" "$backup/"; fi
 if [[ -e "$menuplist" ]]; then mv "$menuplist" "$backup/"; fi
 if [[ -e "$app" ]]; then mv "$app" "$backup/"; fi
 if [[ -e "$plist" ]]; then mv "$plist" "$backup/"; fi
@@ -40,4 +44,10 @@ plutil -insert RunAtLoad -bool YES "$menuplist"
 plutil -insert LimitLoadToSessionType -string Aqua "$menuplist"
 plutil -lint "$menuplist"
 launchctl bootstrap "$domain" "$menuplist"
+cp "$plist" "$auditplist"
+plutil -replace Label -string "$auditlabel" "$auditplist"
+plutil -replace ProgramArguments.1 -string --compare-due "$auditplist"
+plutil -replace StartInterval -integer 180 "$auditplist"
+plutil -lint "$auditplist"
+launchctl bootstrap "$domain" "$auditplist"
 open "$app"

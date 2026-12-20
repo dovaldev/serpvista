@@ -21,7 +21,17 @@ fn context(data: &Data, q: &Query) -> String {
     }).collect();
     serde_json::json!({"seed":q,"tracked":rows}).to_string()
 }
-pub fn payload(data: &Data, q: &Query) -> String {
+pub fn payload(data: &Data, q: &Query, action: &str) -> String {
+    if action == "ideas" {
+        let terms = data
+            .tracks
+            .iter()
+            .filter(|t| t.query.domain == q.domain)
+            .map(|t| t.query.term.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        let terms = terms.into_iter().take(100).collect::<Vec<_>>();
+        return serde_json::json!({"seed":q,"exclude":terms}).to_string();
+    }
     context(data, q)
 }
 pub fn run(action: &str, body: String) -> Result<Vec<String>, String> {
@@ -90,5 +100,8 @@ mod tests {
         let s = context(&d, &d.tracks[0].query);
         assert!(s.contains("a.org"));
         assert!(!s.contains("private"));
+        let ideas = payload(&d, &d.tracks[0].query, "ideas");
+        assert!(!ideas.contains("private") && !ideas.contains("rank"));
+        assert!(ideas.contains("exclude"));
     }
 }

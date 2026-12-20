@@ -13,12 +13,12 @@ use gpui_kit::{
 };
 use search::*;
 use store::*;
-const BG: u32 = 0x101419;
-const PANEL: u32 = 0x191f27;
-const DIM: u32 = 0x9caabd;
-const MINT: u32 = 0x60e6c1;
-const WHITE: u32 = 0xf2f6fb;
-const BORDER: u32 = 0x2a333f;
+const BG: u32 = 0x22252a;
+const PANEL: u32 = 0x2c3036;
+const DIM: u32 = 0xadb5bf;
+const MINT: u32 = 0x9fcaba;
+const WHITE: u32 = 0xe0e3e7;
+const BORDER: u32 = 0x3b4047;
 fn row() -> Div {
     div().flex().items_center().gap_3()
 }
@@ -47,9 +47,9 @@ fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) ->
         .rounded_md()
         .cursor_pointer()
         .flex_shrink_0()
-        .bg(rgb(if on { MINT } else { 0x293342 }))
+        .bg(rgb(if on { MINT } else { 0x393f47 }))
         .text_color(rgb(if on { BG } else { WHITE }))
-        .hover(move |d| d.bg(rgb(if on { 0x90f4d0 } else { 0x394659 })))
+        .hover(move |d| d.bg(rgb(if on { 0xb4d5c7 } else { 0x464e58 })))
         .child(label.into())
 }
 fn line() -> Div {
@@ -204,12 +204,23 @@ impl View {
             if seed.as_ref() != Some(&report.query) {
                 return Err("Genera el informe para los datos actuales".into());
             }
+            if report.rows.len() < 3 {
+                return Err("Informe incompleto".into());
+            }
+            if report
+                .rows
+                .iter()
+                .any(|r| r.starts_with("DeepSeek · Propuestas"))
+            {
+                return Err("Este informe ya tiene propuestas de IA. Abre un informe nuevo para repetir el análisis.".into());
+            }
             serde_json::json!({"report":report.rows}).to_string()
         } else {
             seed.as_ref()
-                .map(|q| assistant::payload(&self.data, q))
+                .map(|q| assistant::payload(&self.data, q, action))
                 .unwrap_or_default()
         };
+        let original_file = self.report.as_ref().map(|r| r.file.clone());
         self.busy = true;
         self.status = if action == "configure" {
             "Configurando el Llavero…"
@@ -228,7 +239,9 @@ impl View {
                 v.busy = false;
                 v.key = key;
                 v.status.clear();
-                if let Some(q) = &seed {
+                if action != "compare"
+                    && let Some(q) = &seed
+                {
                     if v.site.as_ref().is_some_and(|s| s != &q.domain) {
                         cx.notify();
                         return;
@@ -247,7 +260,9 @@ impl View {
                         v.tab = 3
                     }
                     Ok(rows) if action == "compare" => {
-                        if let Some(report) = v.report.as_mut() {
+                        if let Some(report) = v.report.as_mut().filter(|r| {
+                            Some(&r.file) == original_file.as_ref() && r.rows.len() >= 2
+                        }) {
                             let mut items = vec!["DeepSeek · Propuestas para revisar".to_string()];
                             items.extend(rows);
                             report.rows.splice(2..2, items);
@@ -255,6 +270,21 @@ impl View {
                                 v.status = "No se pudo actualizar el archivo".into()
                             }
                             v.tab = 6;
+                        } else if let Some(file) = original_file {
+                            use std::io::Write;
+                            v.status = match std::fs::OpenOptions::new()
+                                .append(true)
+                                .open(file)
+                                .and_then(|mut f| {
+                                    writeln!(
+                                        f,
+                                        "\n\nDeepSeek · Propuestas para revisar\n\n{}",
+                                        rows.join("\n\n")
+                                    )
+                                }) {
+                                Ok(()) => "Propuestas guardadas en el informe original.".into(),
+                                Err(_) => "No se pudo actualizar el informe original.".into(),
+                            }
                         }
                     }
                     Ok(rows) => {
@@ -436,7 +466,7 @@ impl Render for View {
                 .map(|t| (&t.query.domain, &t.query.term))
                 .collect::<std::collections::BTreeSet<_>>()
                 .len();
-            let accent = [0x92a6c4, MINT, 0xffac89, 0xbba6ff, 0x82bdff, 0xffd879][i % 6];
+            let accent = if selected { MINT } else { 0x737e8b };
             domains = domains.child(
                 row()
                     .gap_2()
@@ -446,9 +476,9 @@ impl Render for View {
                     .id(("domain", i))
                     .cursor_pointer()
                     .rounded_md()
-                    .bg(rgb(if selected { 0x233440 } else { 0x151a21 }))
+                    .bg(rgb(if selected { 0x373e46 } else { 0x292c31 }))
                     .hover(|s| s.bg(rgb(BORDER)))
-                    .child(div().size(px(8.)).rounded_full().bg(rgb(accent)))
+                    .child(div().size(px(6.)).rounded_full().bg(rgb(accent)))
                     .child(
                         div()
                             .flex_1()
@@ -501,7 +531,7 @@ impl Render for View {
             .w(px(232.))
             .flex_shrink_0()
             .h_full()
-            .bg(rgb(0x151a21))
+            .bg(rgb(0x292c31))
             .p_4()
             .child(
                 row()
@@ -532,13 +562,19 @@ impl Render for View {
                     .h(px(34.))
                     .rounded_lg()
                     .cursor_pointer()
-                    .bg(rgb(if self.tab == i { 0x1c3c39 } else { 0x151a21 }))
+                    .bg(rgb(if self.tab == i { 0x354540 } else { 0x292c31 }))
                     .text_color(rgb(if self.tab == i { MINT } else { DIM }))
                     .hover(|s| s.bg(rgb(BORDER)))
                     .child(icon)
                     .child(names[i])
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.tab = i;
+                        if i == 1
+                            && v.selected.is_none()
+                            && let Ok(q) = v.query(cx)
+                        {
+                            v.selected = reading(&v.data, &q)
+                        }
                         v.editing = None;
                         v.reload();
                         cx.notify()
@@ -554,7 +590,7 @@ impl Render for View {
             .child(div().h(px(1.)).bg(rgb(BORDER)))
             .child(
                 row()
-                    .text_color(rgb(if d.paused || !active { 0xffbf79 } else { MINT }))
+                    .text_color(rgb(if d.paused || !active { 0xd8b591 } else { MINT }))
                     .child(I::Activity)
                     .child(if d.paused {
                         "En pausa"
@@ -711,7 +747,33 @@ impl Render for View {
                 },
             )));
         }
+        if self.tab == 1 && self.selected.is_some() {
+            header = header.child(button("query-config", "Editar consulta", false).on_click(
+                cx.listener(|v, _, w, cx| {
+                    if let Some(s) = v.selected.clone() {
+                        v.fill(&s.query, w, cx);
+                    }
+                    v.tab = 0;
+                    cx.notify()
+                }),
+            ));
+        }
         if self.tab == 6 {
+            header = header.child(
+                button(
+                    "auto",
+                    if d.audits_off {
+                        "Activar análisis"
+                    } else {
+                        "Pausar análisis"
+                    },
+                    false,
+                )
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.change(|d| d.audits_off = !d.audits_off);
+                    cx.notify()
+                })),
+            );
             header = header.child(
                 button("reports", "Mis informes", false).on_click(cx.listener(|v, _, _, cx| {
                     let folder = dir().join("Informes");
@@ -837,7 +899,7 @@ impl Render for View {
                 );
             }
             content = content.child(card().child(form).child(actions));
-        } else if self.tab != 4 && self.tab != 2 {
+        } else if self.tab != 4 && self.tab != 2 && !(self.tab == 1 && self.selected.is_some()) {
             content=content.child(card().gap_2().child(form).child(controls).child(muted("País solicitado a Google · IP local · Ciudad añadida a la consulta · Móvil simulado")));
         }
         let pending = d.pending(now);
@@ -881,7 +943,14 @@ impl Render for View {
         } else if d.paused {
             (
                 "En pausa".into(),
-                "Reanuda el monitor para continuar".into(),
+                if d.login_required {
+                    format!(
+                        "Google pide iniciar sesión · {} resultados guardados",
+                        progress.map_or(0, |p| p.hits.len())
+                    )
+                } else {
+                    "Reanuda el monitor para continuar".into()
+                },
             )
         } else if !active {
             (
@@ -926,13 +995,13 @@ impl Render for View {
         let mut state =
             row()
                 .gap_2()
-                .text_color(rgb(if d.paused || !active { 0xffbf79 } else { MINT }));
+                .text_color(rgb(if d.paused || !active { 0xd8b591 } else { MINT }));
         if current.is_some() || self.busy {
             state = state.child(row().gap_1().children((0..3).map(|i| {
                 div().size(px(6.)).rounded_full().bg(rgb(if i == now % 3 {
                     MINT
                 } else {
-                    0x31665f
+                    0x405852
                 }))
             })))
         } else {
@@ -952,20 +1021,20 @@ impl Render for View {
                 .child(
                     div()
                         .w_full()
-                        .h(px(5.))
+                        .h(px(3.))
                         .rounded_full()
                         .bg(rgb(BORDER))
                         .child(
                             div()
                                 .h_full()
                                 .rounded_full()
-                                .bg(rgb(MINT))
+                                .bg(rgb(0x77998e))
                                 .w(relative(ratio)),
                         ),
                 ),
         );
         if !self.status.is_empty() {
-            content = content.child(div().text_color(rgb(0xffc288)).child(self.status.clone()));
+            content = content.child(div().text_color(rgb(0xdfbc98)).child(self.status.clone()));
         }
         if let Some(q) = d.blocked.clone().or_else(|| {
             d.tracks
@@ -976,15 +1045,22 @@ impl Render for View {
             content = content.child(
                 row()
                     .child(
-                        button("verify", "Abrir verificación", true).on_click(cx.listener(
-                            move |v, _, w, cx| {
-                                v.fill(&q, w, cx);
-                                if let Err(e) = show(&q, true) {
-                                    v.status = e
-                                }
-                                cx.notify()
+                        button(
+                            "verify",
+                            if d.login_required {
+                                "Iniciar sesión en Google"
+                            } else {
+                                "Abrir verificación"
                             },
-                        )),
+                            true,
+                        )
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            v.fill(&q, w, cx);
+                            if let Err(e) = show(&q, true) {
+                                v.status = e
+                            }
+                            cx.notify()
+                        })),
                     )
                     .child("Verifica y cierra al ver los resultados. El monitor se reanudará."),
             );
@@ -1073,7 +1149,7 @@ impl Render for View {
                             .child(cell(position, 78.).text_color(rgb(if t.error.is_empty() {
                                 MINT
                             } else {
-                                0xffc288
+                                0xdfbc98
                             })))
                             .child(cell(previous, 77.))
                             .child(button(("view", i), "Ver", false).on_click(cx.listener(
@@ -1197,7 +1273,7 @@ impl Render for View {
                         I::ScanSearch,
                         "Palabras",
                         groups.len().to_string(),
-                        0x83baff,
+                        0xa8bad2,
                     ),
                     (
                         I::Activity,
@@ -1209,13 +1285,13 @@ impl Render for View {
                         I::ChartColumnIncreasing,
                         "En top 10",
                         top.to_string(),
-                        0xbda6ff,
+                        0xbcb5cf,
                     ),
                     (
                         I::Radar,
                         "Mejor posición",
                         best.map(|n| format!("#{n}")).unwrap_or_else(|| "—".into()),
-                        0xffcf78,
+                        0xd7bb92,
                     ),
                 ] {
                     stats = stats.child(
@@ -1302,13 +1378,13 @@ impl Render for View {
                         let (text, color, bg) = if !d.paused
                             && let Some(p) = progress.filter(|p| p.query == q)
                         {
-                            (format!("{} / 100", p.hits.len()), MINT, 0x193b38)
+                            (format!("{} / 100", p.hits.len()), MINT, 0x30413f)
                         } else if !t.error.is_empty() {
                             (
                                 last.map(|s| format!("{} !", s.label()))
                                     .unwrap_or_else(|| "Revisar".into()),
-                                0xffbe80,
-                                0x423024,
+                                0xe4ba95,
+                                0x483d35,
                             )
                         } else if let Some(s) = last {
                             let mut text = s.label();
@@ -1322,12 +1398,12 @@ impl Render for View {
                                 }
                             }
                             if s.rank().is_some() {
-                                (text, MINT, 0x193b38)
+                                (text, MINT, 0x30413f)
                             } else {
-                                (text, 0xb8c9dd, 0x202c3b)
+                                (text, 0xbec8d1, 0x30363d)
                             }
                         } else {
-                            ("En cola".into(), DIM, 0x191f27)
+                            ("En cola".into(), DIM, 0x2c3036)
                         };
                         item = item.child(
                             div()
@@ -1339,14 +1415,14 @@ impl Render for View {
                                 .text_center()
                                 .bg(rgb(bg))
                                 .text_color(rgb(color))
-                                .hover(|s| s.bg(rgb(0x31445a)))
+                                .hover(|s| s.bg(rgb(0x424b54)))
                                 .child(text)
                                 .child(
                                     div()
                                         .mt_1()
                                         .mx_2()
                                         .rounded_full()
-                                        .bg(rgb(0x121921))
+                                        .bg(rgb(0x24282e))
                                         .h(px(3.))
                                         .child(
                                             div()
@@ -1405,13 +1481,25 @@ impl Render for View {
                                 } else {
                                     WHITE
                                 }))
-                                .child(format!("{:02}", i + 1))
+                                .child(muted(format!("{:02}", i + 1)).w(px(32.)))
                                 .child(
                                     col()
                                         .gap_0()
                                         .min_w_0()
-                                        .child(div().truncate().child(h.title.clone()))
-                                        .child(muted(link.clone()).truncate()),
+                                        .child(div().truncate().child(
+                                            h.title.trim_end_matches(" · Solo dominio").to_owned(),
+                                        ))
+                                        .child(
+                                            muted(if h.title.ends_with(" · Solo dominio") {
+                                                format!(
+                                                    "{}  ·  Portada",
+                                                    host(&link).unwrap_or_default()
+                                                )
+                                            } else {
+                                                link.clone()
+                                            })
+                                            .truncate(),
+                                        ),
                                 )
                                 .on_click(move |_, _, cx| cx.open_url(&link)),
                         );
@@ -1471,7 +1559,46 @@ impl Render for View {
                 }
             }
             6 => {
+                let visible = d
+                    .tracks
+                    .iter()
+                    .filter(|t| {
+                        self.site
+                            .as_ref()
+                            .is_none_or(|site| site == &t.query.domain)
+                    })
+                    .collect::<Vec<_>>();
+                let ready = visible
+                    .iter()
+                    .filter(|t| {
+                        d.audits
+                            .iter()
+                            .any(|a| a.query == t.query && a.file.is_some())
+                    })
+                    .count();
+                let state = if d.audits_off || d.paused && d.blocked.is_none() {
+                    "En pausa".into()
+                } else if let Some((q, start)) = &d.auditing
+                    && now - start < 180
+                {
+                    format!("Analizando {} · {}", q.domain, q.term)
+                } else {
+                    "Automático · Diario con lecturas nuevas · Sin IA".into()
+                };
+                list = list.child(
+                    row()
+                        .child(muted(state).truncate().flex_1())
+                        .child(format!("{ready} / {} informes", visible.len())),
+                );
                 if let Some(report) = &self.report {
+                    list = list.child(
+                        button("back-audit", "← Todos los análisis", false).on_click(cx.listener(
+                            |v, _, _, cx| {
+                                v.report = None;
+                                cx.notify()
+                            },
+                        )),
+                    );
                     for text in &report.rows {
                         let strong = text.starts_with("Competidor ")
                             || text.starts_with("Tu web")
@@ -1482,19 +1609,67 @@ impl Render for View {
                                 .flex_shrink_0()
                                 .p_2()
                                 .rounded_md()
-                                .when(strong, |v| v.bg(rgb(0x193b38)).text_color(rgb(MINT)))
+                                .when(strong, |v| v.bg(rgb(0x30413f)).text_color(rgb(MINT)))
                                 .child(text.clone()),
                         );
                     }
                 } else {
-                    list=list.child(card().gap_3().child("Compara tu contenido con el de otras webs")
-                .child(muted("Abre una posición en Resumen y elige Competencia. Puedes usar los resultados guardados o copiar una lista de URL públicas y pulsar Analizar URL copiadas."))
-                .child(muted("Si falta tu página se usa la portada. Las URL se leen sin parámetros ni sesión. El informe local incluye títulos, encabezados, términos y oportunidades.")))
+                    for (i, t) in visible.iter().enumerate() {
+                        let q = &t.query;
+                        let mut item = line().child(
+                            col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0()
+                                .child(div().truncate().child(q.term.clone()))
+                                .child(muted(format!(
+                                    "{}  ·  {}  ·  {}",
+                                    q.domain,
+                                    q.place(),
+                                    q.device()
+                                ))),
+                        );
+                        if let Some(a) = d.audits.iter().find(|a| a.query == *q) {
+                            let audit = a.clone();
+                            item = item.child(muted(a.source.clone())).child(
+                                button(
+                                    ("view-audit", i),
+                                    if a.file.is_some() {
+                                        a.status.clone()
+                                    } else {
+                                        "Sin rivales".into()
+                                    },
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |v, _, w, cx| {
+                                        match audit.open() {
+                                            Ok(r) => {
+                                                v.fill(&r.query, w, cx);
+                                                v.site = Some(r.query.domain.clone());
+                                                v.report = Some(r);
+                                                v.status.clear()
+                                            }
+                                            Err(e) => v.status = e,
+                                        };
+                                        cx.notify()
+                                    },
+                                )),
+                            );
+                        } else {
+                            item = item.child(muted(if d.scans(q).any(|s| !s.manual) {
+                                "En cola"
+                            } else {
+                                "Espera resultados"
+                            }));
+                        }
+                        list = list.child(item)
+                    }
                 }
             }
             5 => {
                 list=list.child(card().gap_3()
- .child(row().text_color(rgb(0xb9b0ff)).child(I::Sparkles).child(div().font_weight(FontWeight::BOLD).text_size(px(19.)).child("DeepSeek V4.1 Flash")).child(div().flex_1()).child(muted("Command Code API")))
+ .child(row().text_color(rgb(0xc3bed6)).child(I::Sparkles).child(div().font_weight(FontWeight::BOLD).text_size(px(19.)).child("DeepSeek V4.1 Flash")).child(div().flex_1()).child(muted("Command Code API")))
  .child(muted(if self.key{"Clave guardada en el Llavero de macOS"}else{"Sin clave · Puedes seguir usando Google sin IA"}))
  .child("Genera palabras relacionadas o pide tres acciones SEO basadas en las mediciones de esta web.")
  .child(muted("Solo bajo petición · Se envían el dominio, la palabra, el mercado y hasta 100 seguimientos de esa web. Puede consumir créditos."))
@@ -1568,6 +1743,13 @@ impl Render for View {
 }
 gpui_kit::actions!(serpvista, [Quit]);
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--compare-due") {
+        if let Err(e) = competition::automatic(&dir()) {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--tick") {
         if let Err(e) = tick(&dir()) {
             eprintln!("{e}");

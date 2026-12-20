@@ -34,3 +34,8 @@ echo '<div id="search"></div><script>setTimeout(()=>document.querySelector("#sea
 result=$("$work/check" "$url" "$work/late.html")
 [[ "$result" == *late.example* ]]
 echo "Delayed rendering OK"
+echo '<h1>Sign in to continue</h1><p>Sign in to verify you are a human and see more results.</p>' > "$work/login.html"
+code=0
+"$work/check" "$url?q=test&start=30" "$work/login.html" || code=$?
+test "$code" = 6
+echo "Page four sign-in detected"

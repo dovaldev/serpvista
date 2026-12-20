@@ -206,6 +206,7 @@ mod tests {
     }
 }
 
+pub const LOGIN: &str = "Google pide iniciar sesión para ver más resultados.";
 pub const VERIFY: &str = "Verificación de Google. Abre la sesión y reanuda el monitor.";
 fn browser(q: &Query, offset: usize) -> Result<Command, String> {
     let mut cmd = Command::new(
@@ -225,14 +226,18 @@ fn browser(q: &Query, offset: usize) -> Result<Command, String> {
     Ok(cmd)
 }
 pub fn show(q: &Query, verification: bool) -> Result<(), String> {
-    let mut child = browser(q, 0)?
+    let offset = crate::store::load(&crate::store::dir())?
+        .progress
+        .filter(|p| p.query == *q)
+        .map_or(0, |p| p.offset);
+    let mut child = browser(q, offset)?
         .arg("--show")
         .spawn()
         .map_err(|e| e.to_string())?;
     let q = q.clone();
     std::thread::spawn(move || {
         let status = child.wait();
-        if verification && status.is_ok_and(|s| s.code() == Some(10)) {
+        if (verification || offset > 0) && status.is_ok_and(|s| s.code() == Some(10)) {
             let _ = crate::store::edit(&crate::store::dir(), |d| {
                 if d.paused && d.blocked.as_ref() == Some(&q) {
                     d.resume();
@@ -251,6 +256,7 @@ pub fn search(q: &Query, offset: usize) -> Result<Page, String> {
     let r = timed_output(&mut browser(q, offset)?, std::time::Duration::from_secs(32))?;
     match r.status.code() {
         Some(4) => Err(VERIFY.into()),
+        Some(6) => Err(LOGIN.into()),
         Some(0) => {
             let page: Page =
                 serde_json::from_slice(&r.stdout).map_err(|_| "Respuesta no reconocida")?;

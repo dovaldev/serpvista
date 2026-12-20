@@ -29,6 +29,7 @@ struct Monitor: Decodable {
     let history: [Scan]
     let heartbeat, interval: Int
     let paused: Bool
+    let login_required: Bool?
     let started: Int?
     let current: Query?
 }
@@ -79,7 +80,7 @@ struct Snapshot {
             let time=Date(timeIntervalSince1970:Double(d.next_at ?? 0)).formatted(date:.omitted,time:.standard)
             detail="Desde \(time) · \(p.query.term) · \(p.query.market) · \(p.query.device)"
         } else {
-            state=d.paused ? "En pausa" : now-d.heartbeat>660 ? "Sin señal" : count+errors<total ? "Entre consultas" : "En espera"
+            state=d.paused ? (d.login_required == true ? "Google pide iniciar sesión" : "En pausa") : now-d.heartbeat>660 ? "Sin señal" : count+errors<total ? "Entre consultas" : "En espera"
             detail="\(max(0,total-count-errors)) pendientes  ·  \(errors) errores  ·  Última lectura \(last)"
         }
     }

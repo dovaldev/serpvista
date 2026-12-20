@@ -59,7 +59,11 @@ final class Browser: NSObject, WKNavigationDelegate, NSWindowDelegate {
             (() => {
               if (location.pathname.startsWith('/sorry') || location.host.startsWith('consent.') ||
                   document.querySelector('#captcha-form,form[action*="consent.google"],#recaptcha')) return 'verify';
+              if (location.hostname==='accounts.google.com') return 'login';
               if(location.hostname !== 'www.google.com' || location.pathname !== '/search') return 'unknown';
+              const message=document.body.innerText.trim().slice(0,600);
+              if (/^(sign in to continue|inicia sesi[oó]n para continuar|iniciar sesi[oó]n para continuar|connectez-vous pour continuer)/i.test(message) ||
+                  /sign in to verify you.re a human and see more results/i.test(message)) return 'login';
               const hits = [], seen = new Set();
               for(const title of document.querySelectorAll('#rso h3, #search h3, #main [role=heading][aria-level="3"], #main h3')) {
                 const a = title.closest('a[href]');
@@ -115,7 +119,13 @@ final class Browser: NSObject, WKNavigationDelegate, NSWindowDelegate {
                     return
                 }
                 if self.interactive {
-                    guard current == self.generation, let text=value as? String,
+                    if value as? String == "login" { self.window.title="SerpVista · Google pide iniciar sesión para continuar";return }
+                    guard let page=webView.url, let start=URL(string:CommandLine.arguments[1]),
+                          let initial=URLComponents(url:start,resolvingAgainstBaseURL:false)?.queryItems,
+                          let actual=URLComponents(url:page,resolvingAgainstBaseURL:false)?.queryItems,
+                          initial.first(where:{$0.name=="q"})?.value==actual.first(where:{$0.name=="q"})?.value,
+                          (initial.first(where:{$0.name=="start"})?.value ?? "0") == (actual.first(where:{$0.name=="start"})?.value ?? "0"),
+                          current == self.generation, let text=value as? String,
                           let bytes=text.data(using:.utf8),
                           let obj=try? JSONSerialization.jsonObject(with:bytes) as? [String:Any],
                           let hits=obj["hits"] as? [[String:String]], !hits.isEmpty else{return}
@@ -124,6 +134,7 @@ final class Browser: NSObject, WKNavigationDelegate, NSWindowDelegate {
                     return
                 }
                 guard let text = value as? String else { exit(3) }
+                if text == "login" { exit(6) }
                 if text == "verify" { exit(4) }
                 if text == "unknown" { exit(5) }
                 print(text)

@@ -43,6 +43,7 @@ fn get(u: &Url, ip: Ipv4Addr, limit: &str) -> Result<(String, String, String)> {
     let out = Command::new("/usr/bin/curl")
         .args([
             "-q",
+            "--globoff",
             "--silent",
             "--noproxy",
             "*",
@@ -113,6 +114,7 @@ fn short(s: &str, n: usize) -> String {
 fn words(s: &str) -> Vec<String> {
     s.to_lowercase().split(|c:char|!c.is_alphanumeric()).filter(|w|w.len()>=3&&w.len()<32&&w.chars().any(char::is_alphabetic)&&!"and the with for are from this more your you how that all view our para con los las una del que por como más ver".split_whitespace().any(|a|a==*w)).map(String::from).collect()
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Info {
     summary: Vec<String>,
     terms: Vec<String>,
@@ -232,6 +234,14 @@ pub struct Report {
     pub query: Query,
 }
 pub fn build(q: Query, hits: Vec<Hit>, manual: bool) -> Result<Report> {
+    generate(q, hits, manual, None)
+}
+fn generate(
+    q: Query,
+    hits: Vec<Hit>,
+    manual: bool,
+    root: Option<&std::path::Path>,
+) -> Result<Report> {
     let mut targets = vec![];
     let mut sites = HashSet::new();
     let mut own = clean(&format!("https://{}/", q.domain))?;
@@ -286,7 +296,7 @@ pub fn build(q: Query, hits: Vec<Hit>, manual: bool) -> Result<Report> {
             u,
             if u.path() == "/" { " (portada)" } else { "" }
         ));
-        match fetch(&u).and_then(|s| extract(&s)) {
+        match read_page(&u, root) {
             Err(e) => rows.push(format!("Omitida · {e}")),
             Ok(info) => {
                 rows.extend(info.summary);
@@ -345,7 +355,10 @@ pub fn build(q: Query, hits: Vec<Hit>, manual: bool) -> Result<Report> {
     }
     actions.push("Términos de títulos, descripción, encabezados y párrafos muestreados. No demuestran volumen, posición ni causalidad.".into());
     rows.splice(2..2, actions);
-    let folder = crate::store::dir().join("Informes");
+    let folder = root
+        .map(|r| r.to_path_buf())
+        .unwrap_or_else(crate::store::dir)
+        .join("Informes");
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let file = folder.join(format!(
         "{}-{}.txt",
@@ -359,9 +372,185 @@ pub fn build(q: Query, hits: Vec<Hit>, manual: bool) -> Result<Report> {
         query: q,
     })
 }
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct Audit {
+    pub query: Query,
+    pub time: i64,
+    pub source: String,
+    pub file: Option<PathBuf>,
+    pub status: String,
+}
+impl Audit {
+    pub fn open(&self) -> Result<Report> {
+        let file = self.file.clone().ok_or_else(|| self.status.clone())?;
+        let text = std::fs::read_to_string(&file).map_err(|_| "No se pudo leer el informe")?;
+        Ok(Report {
+            query: self.query.clone(),
+            file,
+            rows: text.split("\n\n").map(String::from).collect(),
+        })
+    }
+}
+
+fn next_job(d: &crate::store::Data, now: i64) -> Option<&crate::search::Scan> {
+    if (d.paused && d.blocked.is_none()) || d.audits_off {
+        return None;
+    }
+    d.tracks
+        .iter()
+        .filter_map(|t| {
+            let s = d
+                .scans(&t.query)
+                .find(|s| !s.manual && !s.hits.is_empty())?;
+            let old = d.audits.iter().find(|r| r.query == s.query);
+            if let Some(r) = old {
+                if now - r.time < 86400 || r.source == s.time {
+                    return None;
+                }
+            }
+            Some((old.map_or(0, |r| r.time), s))
+        })
+        .min_by_key(|x| x.0)
+        .map(|x| x.1)
+}
+
+pub fn automatic(root: &std::path::Path) -> Result<()> {
+    use crate::store::{edit, load};
+    let lock = std::fs::File::create(root.join("competition.lock")).map_err(|e| e.to_string())?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    }
+    let now = chrono::Local::now().timestamp();
+    let d = load(root)?;
+    let Some(s) = next_job(&d, now) else {
+        return Ok(());
+    };
+    let q = s.query.clone();
+    edit(root, |d| d.auditing = Some((q.clone(), now)))?;
+    let result = generate(q.clone(), s.hits.clone(), false, Some(root));
+    edit(root, |d| {
+        d.auditing = None;
+        d.audits
+            .retain(|a| a.query != q && d.tracks.iter().any(|t| t.query == a.query));
+        if !d.tracks.iter().any(|t| t.query == q) {
+            return;
+        }
+        let (file, status) = match result {
+            Ok(r) => {
+                let msg = if r
+                    .rows
+                    .iter()
+                    .any(|l| l.starts_with("Sin comparación válida"))
+                {
+                    "Parcial".into()
+                } else {
+                    "Ver informe".into()
+                };
+                (Some(r.file), msg)
+            }
+            Err(e) => (None, e),
+        };
+        d.audits.push(Audit {
+            query: q,
+            time: now,
+            source: s.time.clone(),
+            file,
+            status,
+        });
+    })?;
+    Ok(())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedPage {
+    url: String,
+    time: i64,
+    info: Result<Info>,
+}
+fn read_page(u: &Url, root: Option<&std::path::Path>) -> Result<Info> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let Some(root) = root else {
+        return fetch(u).and_then(|s| extract(&s));
+    };
+    let folder = root.join("page-cache");
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let mut key = DefaultHasher::new();
+    u.as_str().hash(&mut key);
+    let file = folder.join(format!("{:016x}.json", key.finish()));
+    let now = chrono::Local::now().timestamp();
+    if let Ok(bytes) = std::fs::read(&file)
+        && let Ok(c) = serde_json::from_slice::<CachedPage>(&bytes)
+        && c.url == u.as_str()
+        && now - c.time < 86400
+    {
+        return c.info;
+    }
+    let info = fetch(u).and_then(|s| extract(&s));
+    let c = CachedPage {
+        url: u.to_string(),
+        time: now,
+        info,
+    };
+    if let Ok(bytes) = serde_json::to_vec(&c) {
+        let _ = std::fs::write(file, bytes);
+    }
+    c.info
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn schedule_is_per_market_and_device_and_ignores_manual() {
+        use crate::store::{Data, Track};
+        let mut d = Data::default();
+        let q = Query::new(["example.org", "paper", "en-US", ""].map(String::from)).unwrap();
+        let hits = crate::search::pasted("https://a.org/").unwrap();
+        for (domain, market, mobile) in [
+            ("example.org", "en-US", false),
+            ("example.org", "en-US", true),
+            ("example.org", "en-CA", false),
+            ("b.org", "en-US", false),
+        ] {
+            let mut k = q.clone();
+            k.domain = domain.into();
+            k.market = market.into();
+            k.mobile = mobile;
+            d.tracks.push(Track {
+                query: k.clone(),
+                error: String::new(),
+                last: 0,
+            });
+            d.record(k, hits.clone(), true);
+        }
+        assert!(next_job(&d, 10).is_none());
+        for t in d.tracks.clone() {
+            d.record(t.query, hits.clone(), false);
+        }
+        d.paused = true;
+        assert!(next_job(&d, 10).is_none());
+        d.blocked = Some(q.clone());
+        d.audits_off = true;
+        assert!(next_job(&d, 10).is_none());
+        d.audits_off = false;
+        for t in &d.tracks {
+            let s = next_job(&d, 10).unwrap();
+            assert_eq!(s.query, t.query);
+            d.audits.push(Audit {
+                query: s.query.clone(),
+                time: 10,
+                source: s.time.clone(),
+                file: None,
+                status: String::new(),
+            });
+        }
+        assert!(next_job(&d, 90000).is_none());
+        d.history[4].time = "new reading".into();
+        assert!(next_job(&d, 200).is_none());
+        assert_eq!(next_job(&d, 90000).unwrap().query, q);
+    }
     #[test]
     fn boundaries() {
         for s in [

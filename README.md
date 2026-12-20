@@ -17,7 +17,7 @@ cargo test --release --locked
 
 The tests use local fixtures. To try the dashboard without the background jobs, skip the install step and run `open dist/SerpVista.app`.
 
-The installer places an ad hoc signed build in `~/Applications/SerpVista.app` and registers two per-user LaunchAgents. One checks the queue and the other provides the menu bar summary. Close the dashboard before upgrading. The installer backs up the previous application and agent definitions under the app's data directory. No administrator access is required.
+The installer places an ad hoc signed build in `~/Applications/SerpVista.app` and registers three per-user LaunchAgents for search, competition reports and the menu bar. Close the dashboard before upgrading. The installer backs up the previous application and agent definitions under the app's data directory. No administrator access is required.
 
 ## Track a site
 
@@ -31,6 +31,12 @@ You can also request Google autocomplete suggestions or paste ordered URLs from 
 
 You can save an empty domain from the sidebar and add its terms later. Edit a tracked combination to change the query, market, city, or device. The old readings keep their original query. The ideas view lets you edit a suggestion or add it to both devices in both North American markets.
 
+## Automatic competition reports
+
+Installation enables a local comparison queue. Every three minutes a separate job processes at most one tracked combination of domain, keyword, market, city and device with a saved automatic reading. Partial readings can supply candidates. The job waits at least 24 hours and requires a newer reading before refreshing the same combination. It reuses extracted public page data and failures for 24 hours. Reports remain on disk. No API key or AI credits are used.
+
+The competitor view lists queued items, pending searches and saved reports by domain. Pause automatic comparisons there if needed. A manual monitor pause also suspends scheduling. A Google verification block only stops new searches, so existing readings remain usable. A running comparison may finish after pausing.
+
 ## Compare public pages
 
 Click a result in the overview and open the competitor view. Analyze the current query or copy a list of public HTTPS URLs, one per line, including your own landing page. The comparison uses the first five distinct competing hosts and one page per host. Use additional lists for other pages. It falls back to your homepage if no matching URL is present. A homepage is labeled separately because Google may have hidden the actual landing URL.
@@ -43,7 +49,7 @@ The report compares a sample of titles, headings, descriptions and paragraphs. F
 
 Open the AI view and enter a [Command Code Provider API](https://commandcode.ai/docs/provider) key in the secure macOS dialog. The helper uses the macOS Keychain. You can replace or remove the local key in that dialog. To revoke it, use Command Code. Never commit a key or paste it into a keyword field.
 
-On request, DeepSeek V4.1 Flash can suggest terms or recommend SEO actions. Each request sends the seed (including the domain, term, market, optional city and device) and up to 100 tracked combinations for that domain with their latest automatic rank, result count and error flag to Command Code. These two actions exclude result links, titles and other domains. The separate competitor prioritization action sends the displayed comparison report, including page URLs and public excerpts, to the provider and appends the suggested experiments to the local report. Provider access and credits may be required. The scheduler never calls AI. Suggestions require your action before tracking, and AI cannot change rankings or handle verification.
+On request, DeepSeek V4.1 Flash can suggest terms or recommend SEO actions. Idea generation sends the seed (including domain, term, market, optional city and device) and up to 100 unique terms to exclude. Rank analysis sends the seed and up to 100 tracked combinations for that domain with their latest automatic rank, result count and error flag to Command Code. Each standalone request uses a fresh session ID. These two actions exclude result links, titles and other domains. The separate competitor prioritization action sends the displayed comparison report, including page URLs and public excerpts, to the provider and appends the suggested experiments to the local report. Provider access and credits may be required. The scheduler never calls AI. Suggestions require your action before tracking, and AI cannot change rankings or handle verification.
 
 To check local Keychain operations without provider traffic, run `dist/SerpVista.app/Contents/MacOS/Assistant selftest` after building. The test uses a temporary random account.
 
@@ -63,6 +69,8 @@ The default 60-minute interval is the minimum time before a finished query becom
 
 For a blank page, WebKit checks the rendered document again after three seconds. A failed page gets one delayed retry after five minutes while keeping earlier pages. A second failure preserves any partial reading.
 
+If Google requires sign-in for deeper pages, the monitor saves the current offset and shows a sign-in action. Complete it yourself in the app’s separate WebKit session if you choose. This may affect personalization. The reader resumes after the verified window closes on results for the same query and offset. A successful sign-in does not guarantee a full 100 results.
+
 If Google requests consent or verification, the queue pauses. Open the verification window, complete the step yourself, and close it once results are visible. A recognized results page allows the dashboard to resume the queue. Otherwise use the resume button after verification. The monitor waits at least five minutes from the challenge before making another scheduled request. It does not solve CAPTCHAs. Notifications depend on macOS permissions.
 
 [Google restricts automated rank checking](https://developers.google.com/search/docs/essentials/spam-policies#machine-generated-traffic). Only enable automated queries with the provider's permission. Service availability is not guaranteed.
@@ -76,7 +84,7 @@ The latest 5,000 readings are stored in `~/Library/Application Support/SerpVista
 ## Disable background jobs
 
 ```sh
-for job in menu monitor; do
+for job in menu monitor competition; do
   label="com.dovaldev.serpvista.$job"
   launchctl bootout "gui/$(id -u)/$label"
   mv "$HOME/Library/LaunchAgents/$label.plist" "$HOME/Library/Application Support/SerpVista/$job.disabled.plist"
