@@ -254,7 +254,13 @@ fn external_url(q: &Query, offset: usize, login: bool) -> Url {
 pub fn show(q: &Query, login: bool) -> Result<(), String> {
     let state = crate::store::load(&crate::store::dir())?;
     let now = chrono::Local::now().timestamp();
-    if login && state.chrome && now - state.chrome_seen < 150 {
+    if login {
+        if !state.chrome || now - state.chrome_seen >= 150 {
+            return Err(
+                "Sin conexión con la extensión. Pulsa Conectar Chrome antes de iniciar sesión."
+                    .into(),
+            );
+        }
         crate::store::edit(&crate::store::dir(), |d| d.chrome_login_at = now)?;
         return Ok(());
     }

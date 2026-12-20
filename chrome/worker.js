@@ -8,8 +8,9 @@ let queued
 const badge = text => chrome.action.setBadgeText({text})
 
 async function login() {
-  const tab = await chrome.tabs.create({url:account})
-  await chrome.storage.session.set({loginTab:tab.id})
+  const tab = await chrome.tabs.create({url:'about:blank'})
+  await chrome.storage.session.set({loginTab:tab.id,loginStarted:Date.now()})
+  await chrome.tabs.update(tab.id,{url:account})
 }
 function sameSearch(raw, expected) {
   if (!raw) return false
@@ -22,6 +23,8 @@ function sameSearch(raw, expected) {
 }
 async function scan(task) {
   const url = new URL(task.url)
+  const {accountSlot} = await chrome.storage.session.get('accountSlot')
+  if (/^\d{1,3}$/.test(accountSlot)) url.searchParams.set('authuser',accountSlot)
   if (!sameSearch(task.url,url) || !url.searchParams.get('q')) throw Error('Invalid job')
   const tab = await chrome.tabs.create({active:false,url:'about:blank'})
   const tabId = tab.id
@@ -34,7 +37,7 @@ async function scan(task) {
   ]}}
   try {
     await chrome.declarativeNetRequest.updateSessionRules({removeRuleIds:[1],addRules:task.mobile?[rule]:[]})
-    await chrome.tabs.update(tabId,{url:task.url})
+    await chrome.tabs.update(tabId,{url:url.href})
     for (let i=0;i<24;i++) {
       await sleep(1000)
       const current = await chrome.tabs.get(tabId)
@@ -80,7 +83,10 @@ function run(action='tick') {
     if (queued) {const next=queued;queued=undefined;run(next)}
   }
   port.onDisconnect.addListener(()=>{
-    if (chrome.runtime.lastError || !finished) badge('!')
+    if (chrome.runtime.lastError || !finished) {
+      badge('!')
+      chrome.action.setTitle({title:'SerpVista · No se pudo conectar con la app. Pulsa para reintentar.'})
+    }
     end()
   })
   port.onMessage.addListener(async task=>{
@@ -91,17 +97,21 @@ function run(action='tick') {
     } else if (task.type==='done') {
       end()
       await badge(task.blocked?'!':task.paused?'II':'')
+      await chrome.action.setTitle({title:task.login?'SerpVista · Elegir cuenta de Google':task.blocked?'SerpVista · Verifica y pulsa para reintentar':'SerpVista · Conectado'})
       await chrome.storage.session.set({needsLogin:task.login})
-      if (task.openLogin || (task.login && action==='install')) await login()
+      if (task.openLogin) await login()
     }
   })
   port.postMessage({action})
 }
 chrome.tabs.onUpdated.addListener(async(id,change,tab)=>{
   if (change.status!=='complete'||!tab.url?.startsWith('https://www.google.com/')) return
-  const {loginTab,challengeTab,expected}=await chrome.storage.session.get(['loginTab','challengeTab','expected'])
-  if (id===loginTab && new URL(tab.url).searchParams.get('serpvista')==='connected') {
-    await chrome.storage.session.remove('loginTab')
+  const {loginTab,loginStarted,challengeTab,expected}=await chrome.storage.session.get(['loginTab','loginStarted','challengeTab','expected'])
+  // The chooser may drop custom query parameters. Retry only from our own recent return tab.
+  if (id===loginTab && Date.now()-loginStarted<900000 && new URL(tab.url).pathname==='/') {
+    const slot=new URL(tab.url).searchParams.get('authuser')
+    await chrome.storage.session.remove(['loginTab','loginStarted','accountSlot'])
+    if (/^\d{1,3}$/.test(slot)) await chrome.storage.session.set({accountSlot:slot})
     run('signed-in')
   } else if (id===challengeTab && expected && sameSearch(tab.url,new URL(expected))) {
     const [page]=await chrome.scripting.executeScript({target:{tabId:id},files:['read.js']}).catch(()=>[])

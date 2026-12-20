@@ -104,6 +104,12 @@ impl View {
                 {
                     self.selected = reading(&d, &s.query);
                 }
+                if d.chrome_returned > self.data.chrome_returned
+                    && chrono::Local::now().timestamp() - d.chrome_returned < 60
+                    && self.status.starts_with("Abriendo el selector")
+                {
+                    self.status.clear();
+                }
                 self.data = d
             }
             Err(e) => self.status = e,
@@ -610,7 +616,7 @@ impl Render for View {
                     }),
             )
             .child(
-                button("chrome-settings",if d.chrome{"Extensión de Chrome"}else{"Conectar Chrome"},false).on_click(cx.listener(|v,_,_,cx|{
+                button("chrome-settings",if d.chrome && active{"Chrome conectado"}else{"Conectar Chrome"},false).on_click(cx.listener(|v,_,_,cx|{
                     let folder=dir().join("Chrome");
                     if folder.is_dir(){
                         if let Ok(url)=url::Url::from_directory_path(folder){cx.open_url(url.as_str())}
@@ -1056,6 +1062,9 @@ impl Render for View {
                         ),
                 ),
         );
+        if d.chrome && (0..60).contains(&(now - d.chrome_returned)) && !d.paused {
+            content=content.child(muted("Chrome ha devuelto el control a SerpVista. El monitor usará ese perfil en la próxima búsqueda."));
+        }
         if !self.status.is_empty() {
             content = content.child(div().text_color(rgb(0xdfbc98)).child(self.status.clone()));
         }
@@ -1071,7 +1080,9 @@ impl Render for View {
                     continue;
                 }
                 let target = q.clone();
-                let label = if login {
+                let label = if login && (!d.chrome || !active) {
+                    "Conectar Chrome"
+                } else if login {
                     "Iniciar sesión en Google ↗"
                 } else if d.login_required {
                     "Ver búsqueda ↗"
@@ -1085,6 +1096,11 @@ impl Render for View {
                         login == d.login_required,
                     )
                     .on_click(cx.listener(move |v, _, _, cx| {
+                        if login && (!v.data.chrome || !active) {
+                            if let Ok(url)=url::Url::from_directory_path(dir().join("Chrome")){cx.open_url(url.as_str())}
+                            v.status="En chrome://extensions carga esta carpeta sin empaquetar o activa SerpVista.".into();
+                            cx.notify();return
+                        }
                         v.status=match show(&target,login){
                             Err(e)=>e,
                             Ok(()) if login=>"Abriendo el selector de cuentas de Chrome. Puede tardar hasta 30 s.".into(),
@@ -1094,7 +1110,7 @@ impl Render for View {
                     })),
                 );
             }
-            content=content.child(col().gap_1().child(actions.child(muted(format!("{} · {} · {}",q.domain,q.place(),q.device())).truncate())).child(muted(if d.chrome{"Usa la extensión de SerpVista en el perfil conectado para iniciar sesión o reanudar."}else{"Pulsa Conectar Chrome para usar tu sesión. WebKit y Chrome tienen sesiones distintas."})));
+            content=content.child(col().gap_1().child(actions.child(muted(format!("{} · {} · {}",q.domain,q.place(),q.device())).truncate())).child(muted(if d.chrome && active{"Si ya has iniciado sesión, pulsa Reanudar para probar la búsqueda en ese perfil."}else{"Pulsa Conectar Chrome para usar tu sesión. WebKit y Chrome tienen sesiones distintas."})));
         }
         let mut list = col()
             .gap_0()

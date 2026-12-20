@@ -17,25 +17,27 @@ const chrome={
     async get(id){return tabs.get(id)},
     async remove(id){tabs.delete(id)}
   },
-  action:{onClicked:event(),async setBadgeText(){}},
+  action:{onClicked:event(),async setBadgeText(){},async setTitle(){}},
   alarms:{onAlarm:event(),async create(){}},
-  storage:{session:{async get(){return state},async set(data){Object.assign(state,data)},async remove(key){delete state[key]}}},
+  storage:{session:{async get(){return state},async set(data){Object.assign(state,data)},async remove(key){for(const k of [key].flat()) delete state[k]}}},
   declarativeNetRequest:{async updateSessionRules(rule){rules.push(rule)}},
-  scripting:{async executeScript({target}){return [{result:{hits:[{link:'https://example.org/',title:'Example'}],next:40,url:tabs.get(target.tabId).url}}]}}
+  scripting:{async executeScript({target}){assert.equal(new URL(tabs.get(target.tabId).url).searchParams.get('authuser'),'1');return [{result:{hits:[{link:'https://example.org/',title:'Example'}],next:40,url:tabs.get(target.tabId).url}}]}}
 }
 const context=vm.createContext({chrome,URL,setTimeout:fn=>fn()})
 vm.runInContext(readFileSync(new URL('../chrome/worker.js',import.meta.url),'utf8'),context)
 await chrome.runtime.onInstalled.fn({reason:'install'})
 assert.equal(messages.pop().action,'install')
-await chrome.port.onMessage.fn({type:'done',blocked:true,login:true})
+await chrome.port.onMessage.fn({type:'done',blocked:true,login:true,openLogin:true})
 const account=new URL(tabs.get(42).url)
 assert.equal(account.pathname,'/AccountChooser')
 assert.equal(account.host,'accounts.google.com')
 const landing=account.searchParams.get('continue')
 await chrome.tabs.onUpdated.fn(13,{status:'complete'},{url:landing})
 assert.equal(messages.length,0)
-await chrome.tabs.onUpdated.fn(42,{status:'complete'},{url:landing})
+await chrome.tabs.onUpdated.fn(42,{status:'complete'},{url:'https://www.google.com/?pli=1&authuser=1'})
 assert.equal(messages.pop().action,'signed-in')
+assert.equal(state.accountSlot,'1')
+assert.equal(state.loginTab,undefined)
 const url='https://www.google.com/search?q=paper&start=30&hl=en&gl=ca'
 await chrome.port.onMessage.fn({type:'search',url,mobile:true})
 assert.equal(messages.pop().page.next,40)

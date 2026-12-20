@@ -32,7 +32,15 @@ with tempfile.TemporaryDirectory() as home:
     state.parent.mkdir(parents=True)
     query = dict(domain="target.example", term="paper & crafts", market="en-CA", city="", mobile=False)
     data = dict(tracks=[dict(query=query, last=0, error="")], history=[], interval=60,
-                heartbeat=0, paused=True, login_required=True, blocked=query)
+                heartbeat=0, paused=True, login_required=False, blocked=None)
+    # A previous WebKit login block must retry in Chrome without another login.
+    state.write_text(json.dumps(dict(data,login_required=True,blocked=query,next_at=4102444800)))
+    with subprocess.Popen([binary,origin],env=dict(os.environ,HOME=home),
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE) as proc:
+        send(proc,dict(action="install"))
+        result=read(proc)
+        assert not result["paused"] and not result["login"]
+        assert proc.wait(timeout=5)==0
     for i in [-1, 0, 1, 2, 3, 3, 4, 5, 6, 7, 8, 9]:
         data["next_at"] = 0  # Synthetic clock for this temporary profile only.
         state.write_text(json.dumps(data))
@@ -60,7 +68,9 @@ with tempfile.TemporaryDirectory() as home:
             if i == 3 and data["paused"]:
                 assert result["login"] and result["count"] == 30
             if i == -1:
-                assert data["chrome"] and result["login"]
+                assert data["chrome"] and result["paused"] and not result["login"]
+                data["paused"]=False
+    assert data["chrome_returned"] > 0
     assert len(data["history"]) == 1
     assert len(data["history"][0]["hits"]) == 100
     assert data["history"][0]["hits"][99]["link"] == "https://target.example/"

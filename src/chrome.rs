@@ -76,7 +76,8 @@ pub fn run() -> Result<()> {
     let d = store::load(&root)?;
     if !d.chrome || now - d.chrome_seen > 60 || action != "tick" {
         store::edit(&root, |d| {
-            if !d.chrome {
+            let first = !d.chrome;
+            if first {
                 d.chrome = true;
                 // Never combine rankings from two different browser sessions.
                 if let Some(p) = d.progress.as_mut() {
@@ -84,14 +85,35 @@ pub fn run() -> Result<()> {
                 }
             }
             d.chrome_seen = now;
+            if action == "signed-in" {
+                d.chrome_returned = now;
+                d.chrome_login_at = 0;
+            }
             if d.blocked.is_some()
-                && (action == "resume" || action == "signed-in" && d.login_required)
+                && (action == "resume"
+                    || (action == "signed-in" || first && action == "install") && d.login_required)
             {
                 d.resume()
             }
         })?;
     }
-    if d.chrome_login_at > 0 {
+    if action == "signed-in" {
+        // Only foreground our installed dashboard on a return from the account chooser.
+        // Never inherit the Chrome native messaging pipes in another process.
+        if let Some(app) = std::env::var_os("HOME")
+            .map(|home| std::path::PathBuf::from(home).join("Applications/SerpVista.app"))
+            && std::env::current_exe().ok().as_ref() == Some(&app.join("Contents/MacOS/SerpVista"))
+        {
+            use std::process::{Command, Stdio};
+            let _ = Command::new("/usr/bin/open")
+                .arg(app)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+    if d.chrome_login_at > 0 && action != "signed-in" {
         store::edit(&root, |d| d.chrome_login_at = 0)?;
         if now - d.chrome_login_at < 150 {
             return send(

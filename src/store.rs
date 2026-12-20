@@ -18,6 +18,8 @@ pub struct Data {
     #[serde(default)]
     pub chrome_login_at: i64,
     #[serde(default)]
+    pub chrome_returned: i64,
+    #[serde(default)]
     pub audits: Vec<crate::competition::Audit>,
     #[serde(default)]
     pub audits_off: bool,
