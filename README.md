@@ -87,7 +87,7 @@ The installer registers a native messaging host for this extension only. To swit
 
 The extension uses Chrome native messaging, alarms, session storage, scripting and a tab-specific header rule for mobile simulation. It requests host access to www.google.com. It reads search results only in tabs it creates, with no access to account pages or the cookies API. Chrome applies its existing session. Searches can appear in browser history and affect personalization. Mobile mode changes the request headers, not the physical device. No remote debugging port or browser profile export is needed.
 
-A verification request pauses the queue. Complete it yourself in the challenge tab. Returning to results for the same query and offset allows a retry. Google can still restrict pagination. Older checkpoints restart after one hour. Manual URL readings remain separate. SerpVista does not solve CAPTCHAs.
+A verification request pauses the queue. Complete it yourself in the challenge tab. When Chrome detects readable results for the same query and offset in the challenge tab, the extension automatically requests a retry of the interrupted page. The native host immediately releases the verification delay for that checkpoint. The extension toolbar button also requests a retry. A manual dashboard resume, login and unrelated errors retain their existing cooldowns. Google can still restrict pagination. Older checkpoints restart after one hour. Manual URL readings remain separate. SerpVista does not solve CAPTCHAs.
 
 [Google restricts automated rank checking](https://developers.google.com/search/docs/essentials/spam-policies#machine-generated-traffic). Only enable automated queries with the provider's permission. Service availability is not guaranteed.
 

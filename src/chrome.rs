@@ -93,6 +93,16 @@ pub fn run() -> Result<()> {
                 && (action == "resume"
                     || (action == "signed-in" || first && action == "install") && d.login_required)
             {
+                // Chrome sends resume when the challenge tab returns to the
+                // original query and offset. Only release that checkpoint.
+                if action == "resume"
+                    && !d.login_required
+                    && d.progress
+                        .as_ref()
+                        .is_some_and(|p| Some(&p.query) == d.blocked.as_ref())
+                {
+                    d.next_at = now;
+                }
                 d.resume()
             }
         })?;

@@ -1118,6 +1118,11 @@ impl Render for View {
                         "Google pide iniciar sesión · {} resultados guardados",
                         progress.map_or(0, |p| p.hits.len())
                     )
+                } else if d.chrome && d.blocked.is_some() {
+                    format!(
+                        "Resuelve la verificación en Chrome · Continuará automáticamente en la página {}",
+                        progress.map_or(1, |p| p.pages + 1)
+                    )
                 } else {
                     "Reanuda el monitor para continuar".into()
                 },

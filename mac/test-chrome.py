@@ -94,3 +94,20 @@ with tempfile.TemporaryDirectory() as home:
         assert result['paused'] and result['blocked'] and result['count']==1
         assert proc.wait(timeout=5)==0
         print(f'Fast mode: {seconds:.2f}s between jobs, paused on verification')
+
+    # Keep the actual future cooldown from the challenge. No clock override.
+    checkpoint=json.loads(state.read_text())
+    assert checkpoint['next_at']>time.time()+290
+    with subprocess.Popen([binary,origin],env=dict(os.environ,HOME=home),
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE) as proc:
+        start=time.monotonic()
+        send(proc,dict(action='resume'))
+        retry=read(proc)
+        elapsed=time.monotonic()-start
+        assert retry['type']=='search' and retry['url']==second['url'] and elapsed<3
+        send(proc,dict(url=retry['url'],status='ok',page=dict(hits=[dict(link='https://target.example/',title='Target')],next=20)))
+        assert read(proc)['type']=='done' and proc.wait(timeout=5)==0
+        saved=json.loads(state.read_text())
+        assert not saved['paused'] and not saved['blocked'] and not saved['progress']
+        assert [h['title'] for h in saved['history'][-1]['hits']]==['Example','Target']
+        print(f'Chrome resume: same page after {elapsed:.3f}s, prior results retained')
