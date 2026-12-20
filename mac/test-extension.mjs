@@ -1,0 +1,46 @@
+// Exercise the service worker against a simulated Chrome API, without a profile or network.
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import vm from 'node:vm'
+const event = () => ({addListener(fn){this.fn=fn}})
+const messages=[], state={}, tabs=new Map(), rules=[]
+const chrome={
+  runtime:{onInstalled:event(),onStartup:event(),connectNative(){
+    const port={onMessage:event(),onDisconnect:event(),disconnect(){},postMessage(msg){messages.push(msg)}}
+    chrome.port=port
+    return port
+  }},
+  tabs:{
+    onUpdated:event(),
+    async create(params){const tab={...params,id:42,status:'complete'};tabs.set(42,tab);return tab},
+    async update(id,params){Object.assign(tabs.get(id),params)},
+    async get(id){return tabs.get(id)},
+    async remove(id){tabs.delete(id)}
+  },
+  action:{onClicked:event(),async setBadgeText(){}},
+  alarms:{onAlarm:event(),async create(){}},
+  storage:{session:{async get(){return state},async set(data){Object.assign(state,data)},async remove(key){delete state[key]}}},
+  declarativeNetRequest:{async updateSessionRules(rule){rules.push(rule)}},
+  scripting:{async executeScript({target}){return [{result:{hits:[{link:'https://example.org/',title:'Example'}],next:40,url:tabs.get(target.tabId).url}}]}}
+}
+const context=vm.createContext({chrome,URL,setTimeout:fn=>fn()})
+vm.runInContext(readFileSync(new URL('../chrome/worker.js',import.meta.url),'utf8'),context)
+await chrome.runtime.onInstalled.fn({reason:'install'})
+assert.equal(messages.pop().action,'install')
+await chrome.port.onMessage.fn({type:'done',blocked:true,login:true})
+const account=new URL(tabs.get(42).url)
+assert.equal(account.pathname,'/AccountChooser')
+assert.equal(account.host,'accounts.google.com')
+const landing=account.searchParams.get('continue')
+await chrome.tabs.onUpdated.fn(13,{status:'complete'},{url:landing})
+assert.equal(messages.length,0)
+await chrome.tabs.onUpdated.fn(42,{status:'complete'},{url:landing})
+assert.equal(messages.pop().action,'signed-in')
+const url='https://www.google.com/search?q=paper&start=30&hl=en&gl=ca'
+await chrome.port.onMessage.fn({type:'search',url,mobile:true})
+assert.equal(messages.pop().page.next,40)
+assert.equal(rules[0].addRules[0].condition.tabIds[0],42)
+assert.equal(rules.at(-1).removeRuleIds[0],1)
+assert.equal(tabs.size,0)
+assert.equal(vm.runInContext('sameSearch("https://www.google.com/search?q=paper&start=40",new URL("https://www.google.com/search?q=paper&start=30"))',context),false)
+console.log('Extension OK: account chooser, scoped resume, mobile rule cleanup and page validation')

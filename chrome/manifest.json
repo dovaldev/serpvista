@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "SerpVista",
+  "description": "Read Google results in dedicated tabs for the local SerpVista rank tracker.",
+  "version": "0.3.0",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAklmaKb3yaqaoRBRlo2TqxDj1sJUroCVtBYjuDSQ2Y+tqz++WhgEXTkYCAoRmFsupm1TPcG599VQwl4RieyWaTeCGb7x1EOUeH+2oLVhr65tU9QW9O0gilVXAjB5gcFgN0KC/lo9rQy3hZUKMKoSyWaV5bigqg1RSJaKvm+KlFGV6IAi5OjHiPbfrX5A02c8sC22J8uO/DVSXzdMoRZQ9GZnbS3LkVuJQ191RGBtDcGw8WAxW+mfX6ByPStZ4EHajFCxL0nQzhBoGP6JnKFmFYKdaBLjNKhEHwYDlSmRoQdmqlMjyEZBRnvikvf6/9oLsdRILZD4VsZbG+wczd7RClwIDAQAB",
+  "permissions": ["nativeMessaging", "alarms", "scripting", "declarativeNetRequestWithHostAccess", "storage"],
+  "host_permissions": ["https://www.google.com/*"],
+  "background": {"service_worker": "worker.js"},
+  "action": {"default_title": "SerpVista · Conectar o reanudar"}
+}

@@ -12,6 +12,12 @@ pub type Result<T> = std::result::Result<T, String>;
 pub struct Data {
     pub tracks: Vec<Track>,
     #[serde(default)]
+    pub chrome: bool,
+    #[serde(default)]
+    pub chrome_seen: i64,
+    #[serde(default)]
+    pub chrome_login_at: i64,
+    #[serde(default)]
     pub audits: Vec<crate::competition::Audit>,
     #[serde(default)]
     pub audits_off: bool,
@@ -278,6 +284,9 @@ pub fn notify(msg: &str) {
     );
 }
 pub fn tick(root: &Path) -> Result<()> {
+    tick_mode(root, false)
+}
+pub fn tick_mode(root: &Path, chrome: bool) -> Result<()> {
     let now = Local::now().timestamp();
     fs::create_dir_all(root).map_err(err)?;
     let lease = File::create(root.join("monitor.lock")).map_err(err)?;
@@ -287,6 +296,9 @@ pub fn tick(root: &Path) -> Result<()> {
         Err(e) => return Err(err(e)),
     }
     let state = load(root)?;
+    if state.chrome != chrome {
+        return Ok(());
+    }
     if state.paused
         || now < state.next_at
         || (state.progress.is_none() && state.priority.is_none() && state.due(now).is_none())
@@ -302,7 +314,7 @@ pub fn tick(root: &Path) -> Result<()> {
     let Some((q, offset)) = edit(root, |d| {
         d.heartbeat = now;
         d.current = None;
-        if d.paused || now < d.next_at {
+        if d.chrome != chrome || d.paused || now < d.next_at {
             return None;
         }
         if d.progress
@@ -328,11 +340,15 @@ pub fn tick(root: &Path) -> Result<()> {
     else {
         return Ok(());
     };
-    let result = search(&q, offset);
+    let result = if chrome {
+        crate::chrome::search(&q, offset)
+    } else {
+        search(&q, offset)
+    };
     let msg = edit(root, |d| {
         d.current = None;
         let p = d.progress.as_mut()?;
-        if p.query != q || p.offset != offset {
+        if d.chrome != chrome || p.query != q || p.offset != offset {
             return None;
         }
         if !p.once && !d.tracks.iter().any(|t| t.query == q) {

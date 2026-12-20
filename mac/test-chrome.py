@@ -1,0 +1,67 @@
+"""Exercise Chrome native messaging without using a real profile or network."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+from urllib.parse import parse_qs, urlparse
+
+repo = Path(__file__).resolve().parents[1]
+manifest = json.loads((repo / "chrome/manifest.json").read_text())
+digest = hashlib.sha256(base64.b64decode(manifest["key"])).hexdigest()[:32]
+origin = "chrome-extension://" + "".join(chr(97 + int(i, 16)) for i in digest) + "/"
+binary = repo / "dist/SerpVista.app/Contents/MacOS/SerpVista"
+
+
+def send(proc, value):
+    body = json.dumps(value).encode()
+    proc.stdin.write(struct.pack("=I", len(body)) + body)
+    proc.stdin.flush()
+
+
+def read(proc):
+    size, = struct.unpack("=I", proc.stdout.read(4))
+    return json.loads(proc.stdout.read(size))
+
+
+with tempfile.TemporaryDirectory() as home:
+    state = Path(home) / "Library/Application Support/SerpVista/monitor.json"
+    state.parent.mkdir(parents=True)
+    query = dict(domain="target.example", term="paper & crafts", market="en-CA", city="", mobile=False)
+    data = dict(tracks=[dict(query=query, last=0, error="")], history=[], interval=60,
+                heartbeat=0, paused=True, login_required=True, blocked=query)
+    for i in [-1, 0, 1, 2, 3, 3, 4, 5, 6, 7, 8, 9]:
+        data["next_at"] = 0  # Synthetic clock for this temporary profile only.
+        state.write_text(json.dumps(data))
+        with subprocess.Popen([binary, origin], env=dict(os.environ, HOME=home),
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+            action = "install" if i < 0 else "signed-in" if data["paused"] else "tick"
+            send(proc, dict(action=action))
+            if i >= 0:
+                job = read(proc)
+                args = parse_qs(urlparse(job["url"]).query)
+                assert args["q"] == ["paper & crafts"] and args["gl"] == ["ca"]
+                assert int(args.get("start", ["0"])[0]) == i*10
+                if i == 3 and not data["paused"]:
+                    send(proc, dict(status="login", url=job["url"]))
+                else:
+                    hits = [dict(link=f"https://other.example/{n}",title=str(n))
+                            for n in range(i*10, i*10+10)]
+                    if i == 9:
+                        hits[-1]["link"] = "https://target.example/"
+                    send(proc,dict(url=job["url"],status="ok",page=dict(hits=hits,next=(i+1)*10)))
+            result = read(proc)
+            assert result["type"] == "done"
+            assert proc.wait(timeout=5) == 0
+            data = json.loads(state.read_text())
+            if i == 3 and data["paused"]:
+                assert result["login"] and result["count"] == 30
+            if i == -1:
+                assert data["chrome"] and result["login"]
+    assert len(data["history"]) == 1
+    assert len(data["history"][0]["hits"]) == 100
+    assert data["history"][0]["hits"][99]["link"] == "https://target.example/"
+    print("Chrome native host OK: install, sign-in, page four pause, resume, rank 100")

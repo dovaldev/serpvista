@@ -12,6 +12,8 @@ Tested on Apple Silicon. Use macOS 14 or later, Xcode with command line tools, a
 cargo test --release --locked
 ./mac/test-browser.sh
 ./mac/build.sh
+python3 mac/test-chrome.py
+node mac/test-extension.mjs
 ./mac/install.sh
 ```
 
@@ -69,9 +71,17 @@ The default 60-minute interval is the minimum time before a finished query becom
 
 For a blank page, WebKit checks the rendered document again after three seconds. A failed page gets one delayed retry after five minutes while keeping earlier pages. A second failure preserves any partial reading.
 
-Sign-in opens Google Accounts in the default macOS browser, with a return URL for the original search and saved page offset. The search and verification buttons also open externally. The browser uses its own device profile. SerpVista never imports browser cookies or credentials.
+## Use an existing Chrome session
 
-The background reader has an independent WebKit session. External sign-in does not authenticate that session. The monitor stays paused until you choose Resume, which retries the saved page after the cooldown. Google may ask again. Searches older than one hour restart from the first page. You can also paste an ordered list of result URLs as a separate manual reading. SerpVista does not solve CAPTCHAs.
+The installer registers a native messaging host for this extension only. To switch the reader from WebKit to Chrome 120 or newer, load the local extension in one regular Chrome profile:
+
+1. Choose Connect Chrome in the dashboard to reveal the folder. In that profile, open `chrome://extensions`, enable Developer mode, select Load unpacked and choose `~/Library/Application Support/SerpVista/Chrome`. Reload the extension after upgrading.
+2. If a Google sign-in is pending, choose your account in the new tab. Returning to the Google landing page in that tab signals the monitor to resume after its cooldown. Sign-in itself is handled by Google. If the redirect does not return there, choose Resume after signing in. The separate search button opens the original query and offset.
+3. Keep that Chrome profile open. Chrome alarms request work every 30 seconds. The dashboard can be closed. WebKit stops scheduling as soon as the extension connects. An in-progress WebKit search restarts from page one to avoid mixing sessions. Closing Chrome stops new search pages until Chrome reopens.
+
+The extension uses Chrome native messaging, alarms, session storage, scripting and a tab-specific header rule for mobile simulation. It requests host access to www.google.com. It reads search results only in tabs it creates, with no access to account pages or the cookies API. Chrome applies its existing session. Searches can appear in browser history and affect personalization. Mobile mode changes the request headers, not the physical device. No remote debugging port or browser profile export is needed.
+
+A verification request pauses the queue. Complete it yourself in the challenge tab. Returning to results for the same query and offset allows a retry. Google can still restrict pagination. Older checkpoints restart after one hour. Manual URL readings remain separate. SerpVista does not solve CAPTCHAs.
 
 [Google restricts automated rank checking](https://developers.google.com/search/docs/essentials/spam-policies#machine-generated-traffic). Only enable automated queries with the provider's permission. Service availability is not guaranteed.
 

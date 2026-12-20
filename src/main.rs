@@ -1,3 +1,4 @@
+mod chrome;
 use gpui_kit::prelude::FluentBuilder;
 mod assistant;
 mod competition;
@@ -367,7 +368,11 @@ impl View {
                     format!("{added} nuevos seguimientos · EE. UU. y Canadá en escritorio y móvil");
                 self.tab = 4;
             }
-            1 => show(&q, true)?,
+            1 => {
+                show(&q, true)?;
+                self.status =
+                    "Abriendo el selector de cuentas de Chrome. Puede tardar hasta 30 s.".into();
+            }
             2 => {
                 let s = cx
                     .read_from_clipboard()
@@ -434,7 +439,11 @@ impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let d = &self.data;
         let now = chrono::Local::now().timestamp();
-        let active = now - d.heartbeat < 660;
+        let active = if d.chrome {
+            now - d.chrome_seen < 150
+        } else {
+            now - d.heartbeat < 660
+        };
         let current = d.scanning(now);
         let mut sites: Vec<String> = vec![];
         for t in &d.tracks {
@@ -595,10 +604,20 @@ impl Render for View {
                     .child(if d.paused {
                         "En pausa"
                     } else if active {
-                        "Monitor activo"
+                        if d.chrome{"Chrome conectado"}else{"Monitor activo"}
                     } else {
                         "Sin señal"
                     }),
+            )
+            .child(
+                button("chrome-settings",if d.chrome{"Extensión de Chrome"}else{"Conectar Chrome"},false).on_click(cx.listener(|v,_,_,cx|{
+                    let folder=dir().join("Chrome");
+                    if folder.is_dir(){
+                        if let Ok(url)=url::Url::from_directory_path(folder){cx.open_url(url.as_str())}
+                        v.status="En chrome://extensions activa el modo desarrollador y carga la carpeta Chrome sin empaquetar.".into();
+                    }else{v.status="Instala SerpVista para configurar Chrome.".into()}
+                    cx.notify()
+                })),
             )
             .child(
                 button("freq", format!("Cada {} min  ↻", d.minutes()), false).on_click(
@@ -955,7 +974,11 @@ impl Render for View {
         } else if !active {
             (
                 "Sin señal".into(),
-                "El agente de macOS no está respondiendo".into(),
+                if d.chrome {
+                    "Abre Chrome con la extensión de SerpVista activa".into()
+                } else {
+                    "El agente de macOS no está respondiendo".into()
+                },
             )
         } else if let Some(p) = progress {
             (
@@ -1062,14 +1085,16 @@ impl Render for View {
                         login == d.login_required,
                     )
                     .on_click(cx.listener(move |v, _, _, cx| {
-                        if let Err(e) = show(&target, login) {
-                            v.status = e
-                        }
+                        v.status=match show(&target,login){
+                            Err(e)=>e,
+                            Ok(()) if login=>"Abriendo el selector de cuentas de Chrome. Puede tardar hasta 30 s.".into(),
+                            Ok(())=>String::new()
+                        };
                         cx.notify()
                     })),
                 );
             }
-            content=content.child(col().gap_1().child(actions.child(muted(format!("{} · {} · {}",q.domain,q.place(),q.device())).truncate())).child(muted("La sesión queda en tu navegador. Pulsa Reanudar para reintentar en el monitor independiente.")));
+            content=content.child(col().gap_1().child(actions.child(muted(format!("{} · {} · {}",q.domain,q.place(),q.device())).truncate())).child(muted(if d.chrome{"Usa la extensión de SerpVista en el perfil conectado para iniciar sesión o reanudar."}else{"Pulsa Conectar Chrome para usar tu sesión. WebKit y Chrome tienen sesiones distintas."})));
         }
         let mut list = col()
             .gap_0()
@@ -1749,6 +1774,15 @@ impl Render for View {
 }
 gpui_kit::actions!(serpvista, [Quit]);
 fn main() {
+    if std::env::args()
+        .nth(1)
+        .is_some_and(|s| s.starts_with("chrome-extension://"))
+    {
+        if std::env::args().nth(1).as_deref() != Some(chrome::ORIGIN) || chrome::run().is_err() {
+            std::process::exit(1)
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--compare-due") {
         if let Err(e) = competition::automatic(&dir()) {
             eprintln!("{e}");

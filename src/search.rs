@@ -194,7 +194,7 @@ mod tests {
         );
     }
     #[test]
-    fn external_login_keeps_search_and_checkpoint() {
+    fn external_login_and_checkpoint_are_separate() {
         let q = Query::new(
             ["example.org", "prints & paper + ?", "es-CA", "Montréal"].map(String::from),
         )
@@ -207,7 +207,8 @@ mod tests {
             .unwrap()
             .1;
         let result = external_url(&q, 30, false);
-        assert_eq!(back, result.as_str());
+        assert_eq!(back, "https://www.google.com/");
+        assert_eq!(login.path(), "/AccountChooser");
         assert_eq!(result.host_str(), Some("www.google.com"));
         assert!(
             result
@@ -232,7 +233,7 @@ mod tests {
 
 pub const LOGIN: &str = "Google pide iniciar sesión para ver más resultados.";
 pub const VERIFY: &str = "Verificación de Google. Abre la sesión y reanuda el monitor.";
-fn result_url(q: &Query, offset: usize) -> Url {
+pub fn result_url(q: &Query, offset: usize) -> Url {
     let mut url = q.url(false);
     if offset > 0 {
         url.query_pairs_mut()
@@ -245,24 +246,30 @@ fn external_url(q: &Query, offset: usize, login: bool) -> Url {
     if !login {
         return results;
     }
-    let mut url = Url::parse("https://accounts.google.com/ServiceLogin").unwrap();
+    let mut url = Url::parse("https://accounts.google.com/AccountChooser").unwrap();
     url.query_pairs_mut()
-        .append_pair("continue", results.as_str());
+        .append_pair("continue", "https://www.google.com/");
     url
 }
 pub fn show(q: &Query, login: bool) -> Result<(), String> {
-    let offset = crate::store::load(&crate::store::dir())?
+    let state = crate::store::load(&crate::store::dir())?;
+    let now = chrono::Local::now().timestamp();
+    if login && state.chrome && now - state.chrome_seen < 150 {
+        crate::store::edit(&crate::store::dir(), |d| d.chrome_login_at = now)?;
+        return Ok(());
+    }
+    let offset = state
         .progress
         .filter(|p| p.query == *q)
         .map_or(0, |p| p.offset);
     let destination = external_url(q, offset, login);
     let status = Command::new("/usr/bin/open")
-        .arg(destination.as_str())
+        .args(["-b", "com.google.Chrome", destination.as_str()])
         .status();
     if status.is_ok_and(|s| s.success()) {
         Ok(())
     } else {
-        Err("No se pudo abrir el navegador predeterminado de macOS.".into())
+        Err("No se pudo abrir Google Chrome.".into())
     }
 }
 fn browser(q: &Query, offset: usize) -> Result<Command, String> {
