@@ -4,3 +4,29 @@
 *.csv
 *.json
 !chrome/manifest.json
+
+# Local monitoring data, browser profiles and exports
+/SerpVista/
+report-domain.txt
+*.jsonl
+*.sqlite*
+*.db
+*.log
+*.har
+*.trace
+*.bak
+*.zip
+*.dmg
+*.app/
+*.xcuserstate
+xcuserdata/
+
+# Local credentials and signing files
+.env
+.env.*
+*.pem
+*.p12
+*.p8
+*.key
+*.mobileprovision
+*.keychain-db
