@@ -98,6 +98,7 @@ with tempfile.TemporaryDirectory() as home:
     # Keep the actual future cooldown from the challenge. No clock override.
     checkpoint=json.loads(state.read_text())
     assert checkpoint['next_at']>time.time()+290
+    assert checkpoint['verification_level']==1 and checkpoint['clean_pages']==0
     with subprocess.Popen([binary,origin],env=dict(os.environ,HOME=home),
                           stdin=subprocess.PIPE,stdout=subprocess.PIPE) as proc:
         start=time.monotonic()
@@ -109,5 +110,7 @@ with tempfile.TemporaryDirectory() as home:
         assert read(proc)['type']=='done' and proc.wait(timeout=5)==0
         saved=json.loads(state.read_text())
         assert not saved['paused'] and not saved['blocked'] and not saved['progress']
+        assert saved['last_recovery']>=checkpoint['last_verification']
+        assert saved['next_at']-saved['started']==30
         assert [h['title'] for h in saved['history'][-1]['hits']]==['Example','Target']
         print(f'Chrome resume: same page after {elapsed:.3f}s, prior results retained')

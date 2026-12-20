@@ -34,6 +34,14 @@ pub struct Data {
     pub paused: bool,
     #[serde(default)]
     pub fast_until: i64,
+    #[serde(default)]
+    pub verification_level: u8,
+    #[serde(default)]
+    pub clean_pages: u32,
+    #[serde(default)]
+    pub last_verification: i64,
+    #[serde(default)]
+    pub last_recovery: i64,
     pub heartbeat: i64,
     #[serde(default)]
     pub current: Option<Query>,
@@ -161,14 +169,44 @@ impl Data {
     pub fn fast(&self, now: i64) -> bool {
         self.chrome && now < self.fast_until
     }
+    pub fn spacing(&self, now: i64) -> i64 {
+        let baseline = if self.fast(now + 6) { 5 } else { SPACING };
+        baseline.max(match self.verification_level {
+            0 => 0,
+            1 => 30,
+            2 => 60,
+            3 => 120,
+            _ => 180,
+        })
+    }
+    fn verification(&mut self, now: i64) {
+        self.last_verification = now;
+        self.clean_pages = 0;
+        self.verification_level = self.verification_level.saturating_add(1).min(4);
+    }
+    fn clean_page(&mut self) {
+        if self.verification_level == 0 {
+            return;
+        }
+        self.clean_pages = self.clean_pages.saturating_add(1);
+        // Keep the 30-second floor for this session after a challenge.
+        if self.clean_pages >= 30 && self.verification_level > 1 {
+            self.verification_level -= 1;
+            self.clean_pages = 0;
+        }
+    }
     pub fn set_fast(&mut self, now: i64, on: bool) {
+        if on && !self.fast(now) && self.clean_pages >= 30 && now - self.last_verification >= 3600 {
+            self.verification_level = 0;
+            self.clean_pages = 0;
+        }
         self.fast_until = if on && self.chrome { now + 3600 } else { 0 };
         if self.fast(now)
             && !self.paused
             && self.blocked.is_none()
             && self.next_at == self.started + SPACING
         {
-            self.next_at = self.started + 6;
+            self.next_at = self.started + self.spacing(now).max(6);
         } else if !self.fast(now) && self.started > 0 {
             self.next_at = self.next_at.max(self.started + SPACING)
         }
@@ -382,6 +420,7 @@ pub fn tick_mode(root: &Path, chrome: bool) -> Result<()> {
             let once = !d.tracks.iter().any(|t| t.query == q);
             d.progress = Some(Progress::new(q, now, once));
         }
+        let spacing = d.spacing(now);
         let p = d.progress.as_mut()?;
         if now - p.since > 3600 {
             *p = Progress::new(p.query.clone(), now, p.once);
@@ -392,12 +431,7 @@ pub fn tick_mode(root: &Path, chrome: bool) -> Result<()> {
         if chrome {
             d.chrome_seen = now;
         }
-        d.next_at = now
-            + if chrome && now + 6 < d.fast_until {
-                5
-            } else {
-                SPACING
-            };
+        d.next_at = now + spacing;
         Some((p.query.clone(), p.offset))
     })?
     else {
@@ -420,7 +454,11 @@ pub fn tick_mode(root: &Path, chrome: bool) -> Result<()> {
         }
         match result {
             Ok(page) => {
+                let before = p.hits.len();
                 let finished = p.append(page);
+                if p.hits.len() > before && d.last_recovery != now {
+                    d.clean_page()
+                }
                 if let Some(t) = d.tracks.iter_mut().find(|t| t.query == q) {
                     t.error.clear();
                     if finished {
@@ -436,6 +474,9 @@ pub fn tick_mode(root: &Path, chrome: bool) -> Result<()> {
             Err(e) => {
                 let blocked = e == VERIFY || e == LOGIN;
                 if blocked {
+                    if e == VERIFY {
+                        d.verification(now)
+                    }
                     d.paused = true;
                     d.login_required = e == LOGIN;
                     d.blocked = Some(q.clone());
@@ -882,4 +923,31 @@ fn fast_only_shortens_normal_waits() {
     assert_eq!(d.next_at, 400);
     d.chrome = false;
     assert!(!d.fast(104));
+}
+
+#[test]
+fn verification_slows_the_next_page_and_recovers_gradually() {
+    let mut d = Data {
+        chrome: true,
+        fast_until: 4000,
+        ..Data::default()
+    };
+    assert_eq!(d.spacing(100), 5);
+    for expected in [30, 60, 120, 180, 180] {
+        d.verification(101);
+        assert_eq!(d.spacing(102), expected);
+    }
+    for _ in 0..29 {
+        d.clean_page()
+    }
+    assert_eq!(d.spacing(150), 180);
+    d.clean_page();
+    assert_eq!(d.spacing(151), 120);
+    for _ in 0..100 {
+        d.clean_page()
+    }
+    assert_eq!(d.spacing(152), 30);
+    assert_eq!(d.spacing(4200), 90);
+    d.set_fast(4300, true);
+    assert_eq!(d.spacing(4301), 5);
 }

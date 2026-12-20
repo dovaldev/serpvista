@@ -11,7 +11,7 @@ const chrome={
     return port
   }},
   tabs:{
-    onUpdated:event(),
+    onUpdated:event(),onReplaced:event(),onActivated:event(),
     async create(params){const tab={...params,id:42,status:'complete'};tabs.set(42,tab);return tab},
     async update(id,params){Object.assign(tabs.get(id),params)},
     async get(id){return tabs.get(id)},
@@ -56,10 +56,11 @@ await chrome.tabs.onUpdated.fn(42,{status:'complete'},{url:expected.href.replace
 assert.equal(messages.length,0)
 await chrome.tabs.onUpdated.fn(42,{status:'complete'},{url:expected.href})
 assert.equal(messages.pop().action,'resume')
-assert.equal(state.challengeTab,undefined)
+assert.equal(state.challengeTab,42)
 console.log('Challenge tab resumes only at the expected offset')
 await chrome.port.onMessage.fn({type:'search',url,mobile:false})
 assert.equal(messages.pop().page.next,40)
+assert.equal(state.challengeTab,undefined)
 assert.equal(tabs.get(42).url,expected.href)
 assert.equal(rules.length,2)
 await chrome.port.onMessage.fn({type:'done',paused:true,blocked:true})
@@ -77,3 +78,16 @@ await chrome.port.onMessage.fn({type:'search',url,mobile:false})
 assert.equal(messages.pop().page.next,40)
 assert.equal(rules.length,2)
 console.log('Verified page reused without navigation after update, alarm or explicit click')
+
+await chrome.port.onMessage.fn({type:'done',paused:true,blocked:true})
+state.challengeTab=41
+state.expected=url
+await chrome.tabs.onActivated.fn({tabId:42})
+assert.equal(messages.length,0)
+await chrome.tabs.onReplaced.fn(42,41)
+assert.equal(messages.pop().action,'resume')
+assert.equal(state.challengeTab,42)
+await chrome.port.onMessage.fn({type:'search',url,mobile:false})
+assert.equal(messages.pop().page.next,40)
+assert.equal(state.challengeTab,undefined)
+console.log('Tab replacement keeps the verified checkpoint until the native request')

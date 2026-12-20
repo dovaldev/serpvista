@@ -108,7 +108,7 @@ fn age(scan: Option<&Scan>, now: i64) -> String {
         .map(|t| format!("hace {}", duration(now - t)))
         .unwrap_or_else(|| s.time.clone())
 }
-fn remaining(hits: usize, pages: usize, wait: i64, fast: bool) -> String {
+fn remaining(hits: usize, pages: usize, wait: i64, spacing: i64) -> String {
     let left = 100usize.saturating_sub(hits);
     if hits == 0 || pages == 0 || left == 0 {
         return format!("Faltan {left} para 100");
@@ -117,11 +117,11 @@ fn remaining(hits: usize, pages: usize, wait: i64, fast: bool) -> String {
     if pages + more > 20 {
         return format!("Faltan {left} para 100");
     }
-    if fast {
+    if spacing == 5 {
         let seconds = wait.max(0) + (more as i64 - 1) * 6 + 2;
         return format!("Faltan {left} para 100 · ≈ {seconds} s");
     }
-    let seconds = wait.max(0) + (more as i64 - 1) * (store::SPACING + 15) + 15;
+    let seconds = wait.max(0) + (more as i64 - 1) * (spacing + 15) + 15;
     format!(
         "Faltan {left} para 100 · ≈ {} min al ritmo actual",
         (seconds + 59) / 60
@@ -135,10 +135,10 @@ fn live_timing() {
     assert_eq!(duration(3660), "1 h 1 min");
     assert_eq!(duration(94000), "1 d 2 h");
     assert_eq!(
-        remaining(54, 6, 60, false),
+        remaining(54, 6, 60, SPACING),
         "Faltan 46 para 100 · ≈ 10 min al ritmo actual"
     );
-    assert_eq!(remaining(0, 0, 10, false), "Faltan 100 para 100");
+    assert_eq!(remaining(0, 0, 10, SPACING), "Faltan 100 para 100");
     let mut s:Scan=serde_json::from_str(r#"{"query":{"domain":"example.org","term":"test","market":"en-US","mobile":false,"city":""},"hits":[],"time":"20/12/2026 · 12:17","manual":false}"#).unwrap();
     let now = chrono::NaiveDateTime::parse_from_str("2026-12-20 12:20", "%Y-%m-%d %H:%M")
         .unwrap()
@@ -694,7 +694,7 @@ impl Render for View {
                 })),
             )
             .when(d.chrome,|sidebar| sidebar.child(button("fast-mode",if d.fast(now){
-               format!("Ultra · {} min · Parar",(d.fast_until-now+59)/60)
+               if d.verification_level>0{format!("Adaptado · {} s · Parar",d.spacing(now))}else{format!("Ultra · {} min · Parar",(d.fast_until-now+59)/60)}
             }else{"Ultrarrápido · 1 h".into()},d.fast(now)).on_click(cx.listener(|v,_,_,cx|{
                 let now=chrono::Local::now().timestamp();
                 v.change(|d|d.set_fast(now,!d.fast(now)));
@@ -1078,8 +1078,7 @@ impl Render for View {
             } else {
                 // At least one request per preceding query and one more for an unfinished page sequence.
                 let ahead = i as i64 + i64::from(progress.is_some() && current.is_none());
-                let seconds =
-                    (d.next_at - now).max(0) + ahead * if d.fast(now) { 5 } else { SPACING };
+                let seconds = (d.next_at - now).max(0) + ahead * d.spacing(now);
                 if seconds == 0 {
                     "Próximo turno".into()
                 } else {
@@ -1167,10 +1166,10 @@ impl Render for View {
                     } else {
                         "Próximo ciclo ≤ 30 s".into()
                     },
-                    if d.fast(now) {
-                        "Ultrarrápido · 5–6 s"
+                    if d.spacing(now) == 5 {
+                        "Ultrarrápido · 5–6 s".into()
                     } else {
-                        "Mínimo 90 s entre páginas"
+                        format!("Intervalo mínimo · {} s", d.spacing(now))
                     }
                 ),
             )
@@ -1224,7 +1223,9 @@ impl Render for View {
             let next = if current.is_some() {
                 "Leyendo página".into()
             } else if wait > 0 {
-                if wait > 90 {
+                if d.verification_level > 0 && p.retries == 0 {
+                    format!("Ritmo adaptado · próxima en ≥ {wait} s")
+                } else if wait > 90 {
                     "Espera tras incidencia".to_string() + &format!(" · {wait} s")
                 } else if d.fast(now) {
                     format!("Ultra · próxima en ≈ {wait} s")
@@ -1243,7 +1244,7 @@ impl Render for View {
                         p.hits.len(),
                         p.pages,
                         if current.is_some() { 0 } else { wait },
-                        d.fast(now)
+                        d.spacing(now)
                     )
                 )
             } else {

@@ -85,8 +85,8 @@ async function recover(id,expected) {
   try {
     const page=await verifiedPage(id,new URL(expected))
     if (!page) return false
-    await chrome.storage.session.remove(['challengeTab','expected'])
-    run('resume',{page})
+    // Retain the checkpoint until the native host actually requests the page.
+    run('resume',{page,id})
     return true
   } finally {checking=false}
 }
@@ -120,7 +120,13 @@ function run(action='tick',recovery) {
       const result=page && sameSearch(page.url,expected)
         ? {status:'ok',page:{hits:page.hits,next:page.next}}
         : await scan(task).catch(()=>({status:'error'}))
-      if (!finished) port.postMessage({...result,url:task.url})
+      if (!finished) {
+        port.postMessage({...result,url:task.url})
+        if (saved?.page && sameSearch(saved.page.url,expected)) {
+          const pending=await chrome.storage.session.get('challengeTab')
+          if (pending.challengeTab===saved.id) await chrome.storage.session.remove(['challengeTab','expected'])
+        }
+      }
     } else if (task.type==='done') {
       end()
       await badge(task.blocked?'!':task.paused?'II':'')
@@ -148,6 +154,17 @@ chrome.tabs.onUpdated.addListener(async(id,change,tab)=>{
     }
   }
 })
+// An auth redirect may replace the tab or finish while it is in the background.
+chrome.tabs.onReplaced.addListener(async (added,removed)=>{
+  const {challengeTab,expected}=await chrome.storage.session.get(['challengeTab','expected'])
+  if (removed!==challengeTab || !expected) return
+  await chrome.storage.session.set({challengeTab:added})
+  await recover(added,expected)
+})
+chrome.tabs.onActivated.addListener(async ({tabId})=>{
+  const {challengeTab,expected}=await chrome.storage.session.get(['challengeTab','expected'])
+  if (tabId===challengeTab && !running) await recover(tabId,expected)
+})
 chrome.action.onClicked.addListener(async tab=>{
   if ((await chrome.storage.session.get('needsLogin')).needsLogin) await login()
   else run('resume',{tabId:tab?.id})
@@ -161,5 +178,5 @@ chrome.runtime.onStartup.addListener(()=>start('tick'))
 chrome.alarms.onAlarm.addListener(async a=>{
   if (a.name!=='monitor' || running) return
   const {challengeTab,expected}=await chrome.storage.session.get(['challengeTab','expected'])
-  if (!await recover(challengeTab,expected)) run()
+  if (!await recover(challengeTab,expected).catch(()=>false)) run()
 })

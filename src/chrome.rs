@@ -101,6 +101,7 @@ pub fn run() -> Result<()> {
                         .as_ref()
                         .is_some_and(|p| Some(&p.query) == d.blocked.as_ref())
                 {
+                    d.last_recovery = now;
                     d.next_at = now;
                 }
                 d.resume()
