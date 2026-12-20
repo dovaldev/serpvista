@@ -1,0 +1,225 @@
+use serde::{Deserialize, Serialize};
+use std::process::Command;
+use url::Url;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Query {
+    pub domain: String,
+    pub term: String,
+    pub market: String,
+    pub city: String,
+
+    pub mobile: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Hit {
+    pub title: String,
+    pub link: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Scan {
+    pub query: Query,
+    pub time: String,
+    pub manual: bool,
+    pub hits: Vec<Hit>,
+}
+impl Scan {
+    pub fn rank(&self) -> Option<usize> {
+        self.hits
+            .iter()
+            .position(|h| matches(&h.link, &self.query.domain))
+            .map(|n| n + 1)
+    }
+    pub fn label(&self) -> String {
+        self.rank()
+            .map(|n| format!("#{n}"))
+            .unwrap_or_else(|| format!(">{}", self.hits.len()))
+    }
+}
+pub fn host(s: &str) -> Option<String> {
+    let u = Url::parse(s).ok()?;
+    if !["https", "http"].contains(&u.scheme())
+        || !u.username().is_empty()
+        || u.password().is_some()
+    {
+        return None;
+    }
+    let h = u.domain()?.trim_end_matches('.');
+    Some(h.strip_prefix("www.").unwrap_or(h).to_owned())
+}
+pub fn matches(link: &str, d: &str) -> bool {
+    host(link).is_some_and(|h| h == d || h.ends_with(&format!(".{d}")))
+}
+impl Query {
+    pub fn new(fields: [String; 4]) -> Result<Self, String> {
+        let [domain, term, market, city] = fields.map(|s| s.trim().to_owned());
+        let domain = host(&if domain.contains("://") {
+            domain
+        } else {
+            format!("https://{domain}")
+        })
+        .filter(|s| s.contains('.') && !s.split('.').any(str::is_empty))
+        .ok_or("Introduce un dominio, por ejemplo rust-lang.org")?;
+        if term.is_empty() {
+            return Err("Escribe una palabra clave".into());
+        }
+        let (lang, cc) = market
+            .split_once('-')
+            .ok_or("Usa idioma-país, por ejemplo es-ES")?;
+        if ![lang, cc]
+            .iter()
+            .all(|v| v.len() == 2 && v.bytes().all(|b| b.is_ascii_alphabetic()))
+        {
+            return Err("Usa dos letras para el idioma y dos para el país".into());
+        }
+        Ok(Self {
+            domain,
+            term,
+            market: format!("{}-{}", lang.to_ascii_lowercase(), cc.to_ascii_uppercase()),
+            city,
+
+            mobile: false,
+        })
+    }
+    pub fn device(&self) -> &'static str {
+        if self.mobile { "Móvil" } else { "Escritorio" }
+    }
+    pub fn place(&self) -> String {
+        format!("{} {}", self.market, self.city).trim().to_string()
+    }
+    pub fn url(&self, suggest: bool) -> Url {
+        let mut url = Url::parse(if suggest {
+            "https://suggestqueries.google.com/complete/search?client=firefox"
+        } else {
+            "https://www.google.com/search?pws=0"
+        })
+        .unwrap();
+        let (lang, cc) = self.market.split_once('-').unwrap_or(("en", "US"));
+        let term = format!("{} {}", self.term, self.city);
+        url.query_pairs_mut()
+            .append_pair("q", term.trim())
+            .append_pair("gl", &cc.to_ascii_lowercase())
+            .append_pair("hl", lang);
+        url
+    }
+}
+fn fetch(url: Url) -> Result<String, String> {
+    let r = Command::new("/usr/bin/curl")
+        .args([
+            "-q",
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--max-time",
+            "18",
+            "--max-filesize",
+            "5000000",
+            url.as_str(),
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !r.status.success() {
+        return Err(
+            "No se pudo consultar el buscador. Comprueba la conexión o abre la búsqueda.".into(),
+        );
+    }
+    Ok(String::from_utf8_lossy(&r.stdout).to_string())
+}
+pub fn suggest(q: &Query) -> Result<Vec<String>, String> {
+    let data = fetch(q.url(true))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&data).map_err(|_| "Respuesta no reconocida")?;
+    serde_json::from_value(v[1].clone()).map_err(|_| "No se recibieron sugerencias".into())
+}
+pub fn pasted(s: &str) -> Result<Vec<Hit>, String> {
+    let hits = s
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            Ok(Hit {
+                title: host(l).ok_or("Copia una URL http(s) por línea, en orden")?,
+                link: l.into(),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    if hits.is_empty() {
+        return Err("Copia las URL de los resultados primero".into());
+    }
+    Ok(hits)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn boundaries() {
+        assert!(matches("https://doc.rust-lang.org/a", "rust-lang.org"));
+        assert!(!matches("https://evilmysite.org", "mysite.org"));
+        assert!(!matches("https://mysite.org.evil.com", "mysite.org"));
+        assert!(host("file:///etc").is_none());
+    }
+    #[test]
+    fn no_false_absence() {
+        assert!(pasted("").is_err());
+        assert!(pasted("https://a.com\njavascript:x").is_err());
+    }
+    #[test]
+    fn location() {
+        let q = Query::new(["example.org", "a & b", "es-es", "León"].map(String::from)).unwrap();
+        assert_eq!(
+            q.url(false).query().unwrap(),
+            "pws=0&q=a+%26+b+Le%C3%B3n&gl=es&hl=es"
+        );
+    }
+    #[test]
+    fn ordered_results() {
+        let q = Query::new(["example.org", "test", "en-US", ""].map(String::from)).unwrap();
+        let s = Scan {
+            query: q,
+            hits: pasted("https://a.org\nhttps://sub.example.org/").unwrap(),
+            time: String::new(),
+            manual: true,
+        };
+        assert_eq!(s.rank(), Some(2));
+    }
+}
+
+pub const VERIFY: &str = "Verificación de Google. Abre la sesión y reanuda el monitor.";
+fn browser(q: &Query) -> Result<Command, String> {
+    let mut cmd = Command::new(
+        std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .with_file_name("Browser"),
+    );
+    cmd.arg(q.url(false).as_str());
+    if q.mobile {
+        cmd.arg("--mobile");
+    }
+    Ok(cmd)
+}
+pub fn show(q: &Query) -> Result<(), String> {
+    let mut child = browser(q)?
+        .arg("--show")
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+pub fn search(q: &Query) -> Result<Vec<Hit>, String> {
+    let r = browser(q)?.output().map_err(|e| format!("WebKit: {e}"))?;
+    match r.status.code() {
+        Some(4) => Err(VERIFY.into()),
+        Some(0) => {
+            let hits: Vec<Hit> =
+                serde_json::from_slice(&r.stdout).map_err(|_| "Respuesta no reconocida")?;
+            if hits.is_empty() || hits.iter().any(|h| host(&h.link).is_none()) {
+                Err("Sin resultados legibles. Abre la sesión para revisar.".into())
+            } else {
+                Ok(hits)
+            }
+        }
+        _ => Err("Google no respondió o cambió de página".into()),
+    }
+}
