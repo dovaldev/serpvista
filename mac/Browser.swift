@@ -71,18 +71,19 @@ final class Browser: NSObject, WKNavigationDelegate, NSWindowDelegate {
               }
               // Lightweight Google pages use redirect links with two lines instead of headings.
               if (!hits.length) {
-                for (const a of document.querySelectorAll('a[href*="/url?"]')) {
+                for (const a of document.links) {
                   if (!a.getClientRects().length || a.closest('#tads,#bottomads,[data-text-ad],[data-ta-slot]')) continue;
                   const redirect = new URL(a.href);
-                  if (redirect.hostname !== 'www.google.com' || redirect.pathname !== '/url') continue;
+                  const internal = redirect.hostname === 'www.google.com';
+                  if (internal && !['/url','/goto'].includes(redirect.pathname)) continue;
                   const lines = a.innerText.split(/\n/).map(x=>x.trim()).filter(Boolean);
-                  if (lines.length < 2) continue;
+                  if (lines.length < 2 || (!internal && !a.querySelector('[role=heading],h3'))) continue;
                   const domain = lines.slice(1).join(' ').match(/(?:^|\s)(?:https?:\/\/)?([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})(?=[\s/›]|$)/i);
                   if (!domain) continue;
                   // Some Google redirects have opaque destinations. Use only the displayed
                   // hostname for ranking, never attempt to recover the hidden URL.
-                  let u, label = lines[0].slice(0,240);
-                  try { u = new URL(redirect.searchParams.get('q') || redirect.searchParams.get('url')) }
+                  let u, label = (lines.length >= 3 && lines[1].startsWith('http') ? lines[2] : lines[0]).slice(0,240);
+                  try { u = internal ? new URL(redirect.searchParams.get('q') || redirect.searchParams.get('url')) : redirect }
                   catch { u = new URL('https://' + domain[1]); label += ' · Solo dominio' }
                   if (!/^https?:$/.test(u.protocol) || /(^|\.)(google|googleadservices)\.com$/.test(u.hostname) || seen.has(a.href)) continue;
                   seen.add(a.href);

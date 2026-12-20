@@ -17,6 +17,10 @@ echo '<a href="/url?q=opaque"><div>First</div><div>www.example.org › paper</di
 result=$("$work/check" "$url" "$work/light.html")
 test "$result" = '[{"link":"https://www.example.org/","title":"First · Solo dominio"}]'
 echo "Lightweight page OK"
+echo '<a href="/goto?opaque">AI link</a><a href="/goto?opaque2"><div>Site</div><div>https://b.example</div><div>Title</div></a>' > "$work/phone.html"
+result=$("$work/check" "$url" "$work/phone.html" --mobile)
+test "$result" = '[{"link":"https://b.example/","title":"Title · Solo dominio"}]'
+echo "Mobile redirect OK"
 echo '<form id="captcha-form"></form>' > "$work/verify.html"
 code=0
 "$work/check" "$url" "$work/verify.html" || code=$?
