@@ -194,6 +194,30 @@ mod tests {
         );
     }
     #[test]
+    fn external_login_keeps_search_and_checkpoint() {
+        let q = Query::new(
+            ["example.org", "prints & paper + ?", "es-CA", "Montréal"].map(String::from),
+        )
+        .unwrap();
+        let login = external_url(&q, 30, true);
+        assert_eq!(login.host_str(), Some("accounts.google.com"));
+        let back = login
+            .query_pairs()
+            .find(|(k, _)| k == "continue")
+            .unwrap()
+            .1;
+        let result = external_url(&q, 30, false);
+        assert_eq!(back, result.as_str());
+        assert_eq!(result.host_str(), Some("www.google.com"));
+        assert!(
+            result
+                .query_pairs()
+                .any(|(k, v)| k == "q" && v == "prints & paper + ? Montréal")
+        );
+        assert!(result.query_pairs().any(|(k, v)| k == "start" && v == "30"));
+        assert_eq!(external_url(&q, 0, false), q.url(false));
+    }
+    #[test]
     fn ordered_results() {
         let q = Query::new(["example.org", "test", "en-US", ""].map(String::from)).unwrap();
         let s = Scan {
@@ -208,44 +232,51 @@ mod tests {
 
 pub const LOGIN: &str = "Google pide iniciar sesión para ver más resultados.";
 pub const VERIFY: &str = "Verificación de Google. Abre la sesión y reanuda el monitor.";
+fn result_url(q: &Query, offset: usize) -> Url {
+    let mut url = q.url(false);
+    if offset > 0 {
+        url.query_pairs_mut()
+            .append_pair("start", &offset.to_string());
+    }
+    url
+}
+fn external_url(q: &Query, offset: usize, login: bool) -> Url {
+    let results = result_url(q, offset);
+    if !login {
+        return results;
+    }
+    let mut url = Url::parse("https://accounts.google.com/ServiceLogin").unwrap();
+    url.query_pairs_mut()
+        .append_pair("continue", results.as_str());
+    url
+}
+pub fn show(q: &Query, login: bool) -> Result<(), String> {
+    let offset = crate::store::load(&crate::store::dir())?
+        .progress
+        .filter(|p| p.query == *q)
+        .map_or(0, |p| p.offset);
+    let destination = external_url(q, offset, login);
+    let status = Command::new("/usr/bin/open")
+        .arg(destination.as_str())
+        .status();
+    if status.is_ok_and(|s| s.success()) {
+        Ok(())
+    } else {
+        Err("No se pudo abrir el navegador predeterminado de macOS.".into())
+    }
+}
 fn browser(q: &Query, offset: usize) -> Result<Command, String> {
     let mut cmd = Command::new(
         std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name("../Helpers/SerpVista Google.app/Contents/MacOS/Browser"),
     );
-    let mut url = q.url(false);
-    if offset > 0 {
-        url.query_pairs_mut()
-            .append_pair("start", &offset.to_string());
-    }
+    let url = result_url(q, offset);
     cmd.arg(url.as_str());
     if q.mobile {
         cmd.arg("--mobile");
     }
     Ok(cmd)
-}
-pub fn show(q: &Query, verification: bool) -> Result<(), String> {
-    let offset = crate::store::load(&crate::store::dir())?
-        .progress
-        .filter(|p| p.query == *q)
-        .map_or(0, |p| p.offset);
-    let mut child = browser(q, offset)?
-        .arg("--show")
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let q = q.clone();
-    std::thread::spawn(move || {
-        let status = child.wait();
-        if (verification || offset > 0) && status.is_ok_and(|s| s.code() == Some(10)) {
-            let _ = crate::store::edit(&crate::store::dir(), |d| {
-                if d.paused && d.blocked.as_ref() == Some(&q) {
-                    d.resume();
-                }
-            });
-        }
-    });
-    Ok(())
 }
 #[derive(Deserialize, Debug)]
 pub struct Page {

@@ -2,13 +2,10 @@ import AppKit
 import WebKit
 
 // The helper has its own WebKit storage. No access to Safari or Chrome profiles.
-final class Browser: NSObject, WKNavigationDelegate, NSWindowDelegate {
-    let interactive = CommandLine.arguments.contains("--show")
+final class Browser: NSObject, WKNavigationDelegate {
     let phone = CommandLine.arguments.contains("--mobile")
     var web: WKWebView!
-    var window: NSWindow!
     var generation = 0
-    var verifiedResults = false
 
     func run() {
         guard CommandLine.arguments.count > 1, let url = URL(string: CommandLine.arguments[1]), url.scheme == "https",
@@ -20,35 +17,15 @@ final class Browser: NSObject, WKNavigationDelegate, NSWindowDelegate {
             web.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
         }
         web.navigationDelegate = self
-        if interactive {
-            NSApp.setActivationPolicy(.regular)
-            window = NSWindow(contentRect: rect, styleMask: [.titled,.closable,.resizable], backing: .buffered, defer: false)
-            window.title = "SerpVista · Google · Cierra esta ventana al terminar"
-            window.delegate = self
-            window.contentView = web
-            window.center()
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-        } else {
-            NSApp.setActivationPolicy(.prohibited)
-            DispatchQueue.main.asyncAfter(deadline: .now()+25) { exit(3) }
-        }
+        NSApp.setActivationPolicy(.prohibited)
+        DispatchQueue.main.asyncAfter(deadline: .now()+25) { exit(3) }
         web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
         NSApp.run()
     }
-    func windowWillClose(_ notification: Notification) { exit(verifiedResults ? 10 : 0) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        if !interactive && (error as NSError).code != NSURLErrorCancelled { exit(3) }
+        if (error as NSError).code != NSURLErrorCancelled { exit(3) }
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if interactive {
-            let page = webView.url
-            let verification = page?.path.hasPrefix("/sorry") == true
-            let consent = page?.host?.hasPrefix("consent.") == true
-            let status = verification ? "Verificación" : (consent ? "Consentimiento" : "Google")
-            window.title = "SerpVista · " + status + " · Cierra esta ventana al terminar"
-            verifiedResults = false
-        }
         generation += 1
         extract(webView, generation, false)
     }
@@ -116,21 +93,6 @@ final class Browser: NSObject, WKNavigationDelegate, NSWindowDelegate {
                 guard current == self.generation else { return }
                 if !retry, let value=value as? String, value.hasPrefix(#"{"hits":[]"#) {
                     self.extract(webView, current, true)
-                    return
-                }
-                if self.interactive {
-                    if value as? String == "login" { self.window.title="SerpVista · Google pide iniciar sesión para continuar";return }
-                    guard let page=webView.url, let start=URL(string:CommandLine.arguments[1]),
-                          let initial=URLComponents(url:start,resolvingAgainstBaseURL:false)?.queryItems,
-                          let actual=URLComponents(url:page,resolvingAgainstBaseURL:false)?.queryItems,
-                          initial.first(where:{$0.name=="q"})?.value==actual.first(where:{$0.name=="q"})?.value,
-                          (initial.first(where:{$0.name=="start"})?.value ?? "0") == (actual.first(where:{$0.name=="start"})?.value ?? "0"),
-                          current == self.generation, let text=value as? String,
-                          let bytes=text.data(using:.utf8),
-                          let obj=try? JSONSerialization.jsonObject(with:bytes) as? [String:Any],
-                          let hits=obj["hits"] as? [[String:String]], !hits.isEmpty else{return}
-                    self.verifiedResults=true
-                    self.window.title = "SerpVista · Resultados disponibles · Cierra para volver"
                     return
                 }
                 guard let text = value as? String else { exit(3) }

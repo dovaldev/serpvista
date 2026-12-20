@@ -367,7 +367,7 @@ impl View {
                     format!("{added} nuevos seguimientos · EE. UU. y Canadá en escritorio y móvil");
                 self.tab = 4;
             }
-            1 => show(&q, false)?,
+            1 => show(&q, true)?,
             2 => {
                 let s = cx
                     .read_from_clipboard()
@@ -672,7 +672,7 @@ impl Render for View {
             } else {
                 "+ Seguir"
             },
-            "Abrir sesión",
+            "Sesión externa ↗",
             "Pegar URLs",
             "Priorizar",
             "Ideas",
@@ -1042,28 +1042,34 @@ impl Render for View {
                 .find(|t| t.error == VERIFY)
                 .map(|t| t.query.clone())
         }) {
-            content = content.child(
-                row()
-                    .child(
-                        button(
-                            "verify",
-                            if d.login_required {
-                                "Iniciar sesión en Google"
-                            } else {
-                                "Abrir verificación"
-                            },
-                            true,
-                        )
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            v.fill(&q, w, cx);
-                            if let Err(e) = show(&q, true) {
-                                v.status = e
-                            }
-                            cx.notify()
-                        })),
+            let mut actions = row().gap_2();
+            for login in [true, false] {
+                if login && !d.login_required {
+                    continue;
+                }
+                let target = q.clone();
+                let label = if login {
+                    "Iniciar sesión en Google ↗"
+                } else if d.login_required {
+                    "Ver búsqueda ↗"
+                } else {
+                    "Abrir verificación ↗"
+                };
+                actions = actions.child(
+                    button(
+                        ("external", usize::from(login)),
+                        label,
+                        login == d.login_required,
                     )
-                    .child("Verifica y cierra al ver los resultados. El monitor se reanudará."),
-            );
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if let Err(e) = show(&target, login) {
+                            v.status = e
+                        }
+                        cx.notify()
+                    })),
+                );
+            }
+            content=content.child(col().gap_1().child(actions.child(muted(format!("{} · {} · {}",q.domain,q.place(),q.device())).truncate())).child(muted("La sesión queda en tu navegador. Pulsa Reanudar para reintentar en el monitor independiente.")));
         }
         let mut list = col()
             .gap_0()

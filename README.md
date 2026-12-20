@@ -69,9 +69,9 @@ The default 60-minute interval is the minimum time before a finished query becom
 
 For a blank page, WebKit checks the rendered document again after three seconds. A failed page gets one delayed retry after five minutes while keeping earlier pages. A second failure preserves any partial reading.
 
-If Google requires sign-in for deeper pages, the monitor saves the current offset and shows a sign-in action. Complete it yourself in the app’s separate WebKit session if you choose. This may affect personalization. The reader resumes after the verified window closes on results for the same query and offset. A successful sign-in does not guarantee a full 100 results.
+Sign-in opens Google Accounts in the default macOS browser, with a return URL for the original search and saved page offset. The search and verification buttons also open externally. The browser uses its own device profile. SerpVista never imports browser cookies or credentials.
 
-If Google requests consent or verification, the queue pauses. Open the verification window, complete the step yourself, and close it once results are visible. A recognized results page allows the dashboard to resume the queue. Otherwise use the resume button after verification. The monitor waits at least five minutes from the challenge before making another scheduled request. It does not solve CAPTCHAs. Notifications depend on macOS permissions.
+The background reader has an independent WebKit session. External sign-in does not authenticate that session. The monitor stays paused until you choose Resume, which retries the saved page after the cooldown. Google may ask again. Searches older than one hour restart from the first page. You can also paste an ordered list of result URLs as a separate manual reading. SerpVista does not solve CAPTCHAs.
 
 [Google restricts automated rank checking](https://developers.google.com/search/docs/essentials/spam-policies#machine-generated-traffic). Only enable automated queries with the provider's permission. Service availability is not guaranteed.
 
