@@ -19,7 +19,7 @@ El último paso instala la aplicación con firma local en `~/Applications/SerpVi
 
 1. Introduce un dominio y una palabra clave. Elige idioma y país con códigos como `en-US`, `en-CA`, `fr-CA` o `es-ES`. La ciudad opcional se añade al texto.
 2. Cambia entre escritorio y móvil. **Buscar ahora** realiza una consulta. **+ Seguir** la añade a la cola. Cada mercado y dispositivo tiene su propio historial.
-3. **Ver** muestra los enlaces detectados en el orden de la primera página. Una posición como `>8` indica que el dominio no aparece entre los ocho enlaces extraídos. Se incluyen subdominios. Los diseños de Google pueden cambiar y la detección de anuncios, módulos y enlaces secundarios es aproximada.
+3. **Ver** muestra los enlaces detectados en el orden de la primera página. Una posición como `>8` indica que el dominio no aparece entre los ocho enlaces extraídos. Se incluyen subdominios. Cuando Google oculta la URL de destino, «Solo dominio» indica que se ha leído el dominio visible y el enlace abre su portada. Los diseños de Google pueden cambiar y la detección de anuncios, módulos y enlaces secundarios es aproximada.
 4. Si Google pide consentimiento o verificación, el monitor se pausa. Usa **Abrir verificación** o **Abrir sesión**, completa el paso personalmente, cierra la ventana y pulsa **Reanudar**. No se resuelven verificaciones automáticamente. También puedes copiar las URL en orden, una por línea, y pulsar **Pegar URLs**. El CSV distingue las mediciones manuales.
 5. **Ideas** consulta el autocompletado de Google. No mide volúmenes de búsqueda. **Exportar CSV** guarda las posiciones y muestra el archivo en Finder.
 

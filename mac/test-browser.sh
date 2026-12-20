@@ -13,6 +13,10 @@ for flag in --desktop --mobile; do
  test "$result" = '[{"link":"https://a.example/","title":"One"},{"link":"https://b.example/","title":"Two"}]'
  echo "$flag OK"
 done
+echo '<a href="/url?q=opaque"><div>First</div><div>www.example.org › paper</div></a><a href="/url?q=opaque2" hidden>Invisible</a>' > "$work/light.html"
+result=$("$work/check" "$url" "$work/light.html")
+test "$result" = '[{"link":"https://www.example.org/","title":"First · Solo dominio"}]'
+echo "Lightweight page OK"
 echo '<form id="captcha-form"></form>' > "$work/verify.html"
 code=0
 "$work/check" "$url" "$work/verify.html" || code=$?
