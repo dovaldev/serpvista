@@ -7,7 +7,10 @@ mkdir -p "$app/Contents/"{MacOS,Resources} dist/AppIcon.iconset
 swift mac/Icon.swift dist/AppIcon.iconset
 iconutil -c icns dist/AppIcon.iconset -o "$app/Contents/Resources/AppIcon.icns"
 cp target/release/serpvista "$app/Contents/MacOS/SerpVista"
-swiftc -O mac/Browser.swift -o "$app/Contents/MacOS/Browser"
+helper="$app/Contents/Helpers/SerpVista Google.app"
+mkdir -p "$helper/Contents/"{MacOS,Resources}
+swiftc -O mac/Browser.swift -o "$helper/Contents/MacOS/Browser"
+cp "$app/Contents/Resources/AppIcon.icns" "$helper/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -21,6 +24,11 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
-codesign --force -s - "$app/Contents/MacOS/Browser"
+cp "$app/Contents/Info.plist" "$helper/Contents/"
+plutil -replace CFBundleIdentifier -string com.dovaldev.serpvista.google "$helper/Contents/Info.plist"
+plutil -replace CFBundleExecutable -string Browser "$helper/Contents/Info.plist"
+plutil -replace CFBundleName -string "SerpVista Google" "$helper/Contents/Info.plist"
+plutil -insert LSUIElement -bool YES "$helper/Contents/Info.plist"
+codesign --force -s - "$helper"
 codesign --force -s - "$app"
 codesign --verify --deep --strict "$app"

@@ -10,7 +10,7 @@ final class Browser: NSObject, WKNavigationDelegate, NSWindowDelegate {
     var generation = 0
 
     func run() {
-        guard let url = URL(string: CommandLine.arguments[1]), url.scheme == "https",
+        guard CommandLine.arguments.count > 1, let url = URL(string: CommandLine.arguments[1]), url.scheme == "https",
               url.host == "www.google.com", url.path == "/search" else { exit(2) }
         let config = WKWebViewConfiguration()
         let rect = NSRect(x: 0, y: 0, width: phone ? 390 : 1190, height: 760)
@@ -40,7 +40,14 @@ final class Browser: NSObject, WKNavigationDelegate, NSWindowDelegate {
         if !interactive && (error as NSError).code != NSURLErrorCancelled { exit(3) }
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if interactive { return }
+        if interactive {
+            let page = webView.url
+            let verification = page?.path.hasPrefix("/sorry") == true
+            let consent = page?.host?.hasPrefix("consent.") == true
+            let status = verification ? "Verificación" : (consent ? "Consentimiento" : "Google")
+            window.title = "SerpVista · " + status + " · Cierra esta ventana al terminar"
+            return
+        }
         generation += 1
         let current = generation
         DispatchQueue.main.asyncAfter(deadline: .now()+1.5) {

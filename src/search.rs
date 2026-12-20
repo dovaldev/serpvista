@@ -189,7 +189,7 @@ fn browser(q: &Query) -> Result<Command, String> {
     let mut cmd = Command::new(
         std::env::current_exe()
             .map_err(|e| e.to_string())?
-            .with_file_name("Browser"),
+            .with_file_name("../Helpers/SerpVista Google.app/Contents/MacOS/Browser"),
     );
     cmd.arg(q.url(false).as_str());
     if q.mobile {
