@@ -208,7 +208,7 @@ pub fn show(q: &Query) -> Result<(), String> {
     Ok(())
 }
 pub fn search(q: &Query) -> Result<Vec<Hit>, String> {
-    let r = browser(q)?.output().map_err(|e| format!("WebKit: {e}"))?;
+    let r = timed_output(&mut browser(q)?, std::time::Duration::from_secs(32))?;
     match r.status.code() {
         Some(4) => Err(VERIFY.into()),
         Some(0) => {
@@ -222,4 +222,58 @@ pub fn search(q: &Query) -> Result<Vec<Hit>, String> {
         }
         _ => Err("Google no respondió o cambió de página".into()),
     }
+}
+
+// WebKit's main loop can stall before its own timer fires. Bound the child
+// from outside and drain its pipe concurrently, even on large result pages.
+pub fn timed_output(
+    cmd: &mut Command,
+    limit: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    use std::{
+        io::Read,
+        process::{Output, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut pipe = child.stdout.take().unwrap();
+    let reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        pipe.read_to_end(&mut buf).map(|_| buf)
+    });
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            let stdout = reader
+                .join()
+                .map_err(|_| "Error de lectura")?
+                .map_err(|e| e.to_string())?;
+            return Ok(Output {
+                status,
+                stdout,
+                stderr: vec![],
+            });
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Tiempo de espera agotado".into());
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+}
+#[test]
+fn stops_stalled_process() {
+    assert!(
+        timed_output(
+            Command::new("/bin/sleep").arg("3"),
+            std::time::Duration::from_millis(80)
+        )
+        .is_err()
+    );
 }

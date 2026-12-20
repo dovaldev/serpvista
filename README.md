@@ -4,7 +4,7 @@ Monitor experimental de posiciones de Google para macOS. El panel nativo está e
 
 ## Instalación desde el código
 
-Probado en Apple Silicon. Necesitas Xcode con sus herramientas de línea de comandos y rustup. El archivo rust-toolchain fija la versión de Rust.
+Requiere macOS 14 o superior. Probado en Apple Silicon. Necesitas Xcode con sus herramientas de línea de comandos y rustup. El archivo rust-toolchain fija la versión de Rust.
 
 ```sh
 cargo test --locked
@@ -13,7 +13,15 @@ cargo test --locked
 ./mac/install.sh
 ```
 
-El último paso instala la aplicación con firma local en `~/Applications/SerpVista.app` y registra un agente de usuario de launchd. No usa sudo. Para abrir solo el panel, usa `open dist/SerpVista.app` después de compilar y omite la instalación.
+El último paso instala la aplicación con firma local en `~/Applications/SerpVista.app` y registra dos agentes de usuario de launchd, uno para el monitor y otro para el menú. No usa sudo. Para abrir solo el panel, usa `open dist/SerpVista.app` después de compilar y omite la instalación.
+
+## Resumen y dominios
+
+Selecciona una web en la barra lateral para ver solo sus palabras, historial y exportación. La cifra junto al dominio cuenta palabras distintas. **Resumen** compara las últimas mediciones automáticas de EE. UU. y Canadá en escritorio y móvil. Haz clic en una posición para abrir los enlaces leídos. Los otros mercados se consultan en **Seguimiento**.
+
+Con **+ Palabra clave** se abre el formulario del dominio seleccionado. Usa **+ US y CA × 2** para crear las cuatro combinaciones con el idioma del campo seleccionado. Se omiten las combinaciones que ya existen.
+
+La línea de actividad muestra la cola global, aunque el panel esté filtrado por dominio. El icono de gráfica de la barra superior abre un resumen independiente con selector de dominio. El menú sigue disponible al cerrar el panel y solo actualiza su vista mientras está desplegado.
 
 ## Uso
 
@@ -31,9 +39,11 @@ El historial conserva las últimas 5000 mediciones en `~/Library/Application Sup
 
 [Google restringe las consultas automáticas para medir posiciones](https://developers.google.com/search/docs/essentials/spam-policies#machine-generated-traffic). Usa la programación solo con autorización del proveedor. No hay garantía de disponibilidad, de resultados idénticos a los de un dispositivo físico ni de una frecuencia exacta.
 
-## Desactivar el agente
+## Desactivar los agentes
 
 ```sh
+launchctl bootout "gui/$(id -u)/com.dovaldev.serpvista.menu"
+mv "$HOME/Library/LaunchAgents/com.dovaldev.serpvista.menu.plist" "$HOME/Library/Application Support/SerpVista/menu.disabled.plist"
 launchctl bootout "gui/$(id -u)/com.dovaldev.serpvista.monitor"
 mv "$HOME/Library/LaunchAgents/com.dovaldev.serpvista.monitor.plist" "$HOME/Library/Application Support/SerpVista/monitor.disabled.plist"
 ```

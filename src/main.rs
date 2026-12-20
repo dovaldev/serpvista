@@ -123,6 +123,7 @@ impl View {
                 if self.data.tracks.iter().any(|t| t.query == q) {
                     return Err("Ya estás siguiendo esta consulta".into());
                 }
+                self.site = Some(q.domain.clone());
                 self.change(|d| {
                     d.tracks.push(Track {
                         query: q,
@@ -131,9 +132,34 @@ impl View {
                     })
                 });
                 self.tab = 0;
-                self.site = None;
+
                 self.filter = 0;
                 self.market = 0;
+            }
+            5 => {
+                let lang = q.market.split('-').next().unwrap_or("en");
+                self.site = Some(q.domain.clone());
+                let mut added = 0;
+                self.change(|d| {
+                    for cc in ["US", "CA"] {
+                        for mobile in [false, true] {
+                            let mut copy = q.clone();
+                            copy.market = format!("{lang}-{cc}");
+                            copy.mobile = mobile;
+                            if !d.tracks.iter().any(|t| t.query == copy) {
+                                d.tracks.push(Track {
+                                    query: copy,
+                                    last: 0,
+                                    error: String::new(),
+                                });
+                                added += 1;
+                            }
+                        }
+                    }
+                });
+                self.status =
+                    format!("{added} nuevos seguimientos · EE. UU. y Canadá en escritorio y móvil");
+                self.tab = 4;
             }
             1 => show(&q)?,
             2 => {
@@ -194,42 +220,117 @@ impl View {
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let d = &self.data;
-        let active = chrono::Local::now().timestamp() - d.heartbeat < 660;
+        let now = chrono::Local::now().timestamp();
+        let active = now - d.heartbeat < 660;
+        let current = d.scanning(now);
+        let mut sites: Vec<String> = vec![];
+        for t in &d.tracks {
+            if !sites.contains(&t.query.domain) {
+                sites.push(t.query.domain.clone())
+            }
+        }
+        let mut domains = col()
+            .gap_1()
+            .min_h_0()
+            .flex_1()
+            .id("domains")
+            .overflow_y_scroll();
+        for (i, site) in std::iter::once(None)
+            .chain(sites.iter().cloned().map(Some))
+            .enumerate()
+        {
+            let selected = self.site == site;
+            let label = site.clone().unwrap_or_else(|| "Todos los dominios".into());
+            let total = d
+                .tracks
+                .iter()
+                .filter(|t| site.as_ref().is_none_or(|name| name == &t.query.domain))
+                .map(|t| (&t.query.domain, &t.query.term))
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            let accent = [0x92a6c4, MINT, 0xffac89, 0xbba6ff, 0x82bdff, 0xffd879][i % 6];
+            domains = domains.child(
+                row()
+                    .gap_2()
+                    .px_2()
+                    .h(px(32.))
+                    .flex_shrink_0()
+                    .id(("domain", i))
+                    .cursor_pointer()
+                    .rounded_md()
+                    .bg(rgb(if selected { 0x233440 } else { 0x151a21 }))
+                    .hover(|s| s.bg(rgb(BORDER)))
+                    .child(div().size(px(8.)).rounded_full().bg(rgb(accent)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_size(px(13.))
+                            .text_color(rgb(if selected { WHITE } else { DIM }))
+                            .child(label),
+                    )
+                    .child(muted(total.to_string()))
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.site = site.clone();
+                        v.filter = 0;
+                        v.market = 0;
+                        v.status.clear();
+                        v.ideas.clear();
+                        v.selected = None;
+                        if let Some(t) = v
+                            .data
+                            .tracks
+                            .iter()
+                            .find(|t| Some(&t.query.domain) == v.site.as_ref())
+                        {
+                            v.fill(&t.query.clone(), w, cx);
+                        }
+                        if v.tab != 2 && v.tab != 0 {
+                            v.tab = 4;
+                        }
+                        cx.notify()
+                    })),
+            );
+        }
+
         let names = [
             "Seguimiento",
             "Resultados",
             "Historial",
             "Ideas de palabras",
+            "Resumen",
         ];
         let mut side = col()
-            .w(px(208.))
+            .w(px(232.))
             .flex_shrink_0()
             .h_full()
             .bg(rgb(0x151a21))
             .p_4()
             .child(
                 row()
-                    .my_4()
+                    .my_2()
                     .text_size(px(23.))
                     .font_weight(FontWeight::BOLD)
-                    .child(div().text_color(rgb(MINT)).child(I::Radar))
+                    .child(
+                        img(std::env::current_exe()
+                            .unwrap()
+                            .with_file_name("../Resources/Logo.png"))
+                        .size(px(40.)),
+                    )
                     .child("SerpVista"),
-            )
-            .child(muted("ESPACIO LOCAL").my_2());
+            );
         for (i, icon) in [
-            I::ChartColumnIncreasing,
-            I::ScanSearch,
-            I::Clock,
-            I::Lightbulb,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+            (4, I::ChartColumnIncreasing),
+            (0, I::MonitorSmartphone),
+            (1, I::ScanSearch),
+            (2, I::Clock),
+            (3, I::Lightbulb),
+        ] {
             side = side.child(
                 row()
                     .id(("nav", i))
                     .px_3()
-                    .h(px(40.))
+                    .h(px(34.))
                     .rounded_lg()
                     .cursor_pointer()
                     .bg(rgb(if self.tab == i { 0x1c3c39 } else { 0x151a21 }))
@@ -245,8 +346,9 @@ impl Render for View {
             );
         }
         side = side
-            .child(div().flex_1())
-            .child(muted("AUTOMATIZACIÓN"))
+            .child(muted(format!("DOMINIOS  ·  {}", sites.len())).mt_2())
+            .child(domains)
+            .child(div().h(px(1.)).bg(rgb(BORDER)))
             .child(
                 row()
                     .text_color(rgb(if d.paused || !active { 0xffbf79 } else { MINT }))
@@ -296,9 +398,7 @@ impl Render for View {
                     v.status.clear();
                     cx.notify()
                 })),
-            )
-            .child(muted("Google · WebKit").mt_3())
-            .child(muted("Datos en este Mac"));
+            );
         let mut form = row();
         for (i, (name, width)) in [
             ("Dominio", 183.),
@@ -351,8 +451,145 @@ impl Render for View {
                 }),
             ));
         }
-        let mut content=col().flex_1().min_w_0().p_6().gap_4().child(row().justify_between().child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).child(names[self.tab])).child(button("export","Exportar CSV",false).on_click(cx.listener(|v,_,_,cx|{match export(&v.data){Ok(p)=>cx.reveal_path(&p),Err(e)=>v.status=e}cx.notify()}))))
- .child(card().gap_3().child(form).child(controls).child(muted("País solicitado a Google · IP local · La ciudad se añade a la consulta · Dispositivo simulado")));
+        if self.tab == 0 {
+            controls = controls.child(button("four", "+ US y CA × 2", true).on_click(cx.listener(
+                |v, _, _, cx| {
+                    v.status.clear();
+                    if let Err(e) = v.act(5, cx) {
+                        v.status = e
+                    };
+                    cx.notify()
+                },
+            )));
+        }
+        let mut header = row().child(
+            div()
+                .text_size(px(24.))
+                .font_weight(FontWeight::BOLD)
+                .flex_1()
+                .truncate()
+                .child(if self.tab == 4 {
+                    self.site
+                        .clone()
+                        .unwrap_or_else(|| "Todos los dominios".into())
+                } else {
+                    names[self.tab].to_owned()
+                }),
+        );
+        if self.tab == 4 {
+            header = header.child(button("add", "+ Palabra clave", true).on_click(cx.listener(
+                |v, _, w, cx| {
+                    v.tab = 0;
+                    v.fields[1].update(cx, |f, cx| f.set_value("", w, cx));
+                    cx.notify()
+                },
+            )));
+        }
+        header = header.child(
+            button("export", "Exportar CSV", false).on_click(cx.listener(|v, _, _, cx| {
+                let mut data = v.data.clone();
+                data.history.retain(|s| {
+                    v.site
+                        .as_ref()
+                        .is_none_or(|domain| domain == &s.query.domain)
+                });
+                match export(&data) {
+                    Ok(p) => cx.reveal_path(&p),
+                    Err(e) => v.status = e,
+                }
+                cx.notify()
+            })),
+        );
+        let mut content = col().flex_1().min_w_0().p_5().gap_3().child(header);
+        if self.tab != 4 && self.tab != 2 {
+            content=content.child(card().gap_2().child(form).child(controls).child(muted("País solicitado a Google · IP local · Ciudad añadida a la consulta · Móvil simulado")));
+        }
+        let pending = d.pending(now);
+        let errors = d.tracks.iter().filter(|t| !t.error.is_empty()).count();
+        let total = d.tracks.len();
+        let done = d
+            .tracks
+            .iter()
+            .filter(|t| {
+                t.error.is_empty()
+                    && current != Some(&t.query)
+                    && t.last > 0
+                    && now - t.last < i64::from(d.minutes()) * 60
+                    && d.scans(&t.query).any(|s| !s.manual)
+            })
+            .count();
+        let ratio = done as f32 / total.max(1) as f32;
+        let (caption, detail) = if let Some(q) = current {
+            (
+                format!("Buscando · {} s", now - d.started),
+                format!(
+                    "{}  /  {}  /  {} · {}",
+                    q.domain,
+                    q.term,
+                    q.place(),
+                    q.device()
+                ),
+            )
+        } else if d.paused {
+            (
+                "En pausa".into(),
+                "Reanuda el monitor para continuar".into(),
+            )
+        } else if !active {
+            (
+                "Sin señal".into(),
+                "El agente de macOS no está respondiendo".into(),
+            )
+        } else if pending > 0 {
+            (
+                "En espera".into(),
+                format!(
+                    "{} pendientes · El monitor comprueba la cola cada 5 min",
+                    pending
+                ),
+            )
+        } else {
+            ("Al día".into(), "Sin búsquedas pendientes".into())
+        };
+        let mut state =
+            row()
+                .gap_2()
+                .text_color(rgb(if d.paused || !active { 0xffbf79 } else { MINT }));
+        if current.is_some() || self.busy {
+            state = state.child(row().gap_1().children((0..3).map(|i| {
+                div().size(px(6.)).rounded_full().bg(rgb(if i == now % 3 {
+                    MINT
+                } else {
+                    0x31665f
+                }))
+            })))
+        } else {
+            state = state.child(I::Activity)
+        }
+        content = content.child(
+            col()
+                .gap_2()
+                .child(
+                    row()
+                        .child(state.child(caption))
+                        .child(muted(detail).flex_1().truncate())
+                        .child(muted(format!("{done}/{total} válidas · {errors} errores"))),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(5.))
+                        .rounded_full()
+                        .bg(rgb(BORDER))
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(rgb(MINT))
+                                .w(relative(ratio)),
+                        ),
+                ),
+        );
         if !self.status.is_empty() {
             content = content.child(div().text_color(rgb(0xffc288)).child(self.status.clone()));
         }
@@ -382,32 +619,7 @@ impl Render for View {
             .overflow_y_scroll();
         match self.tab {
             0 => {
-                let sites = d
-                    .tracks
-                    .iter()
-                    .map(|t| t.query.domain.clone())
-                    .collect::<std::collections::BTreeSet<_>>();
-                let mut filters = row().gap_2().child(
-                    button(
-                        "sites",
-                        self.site
-                            .clone()
-                            .unwrap_or_else(|| format!("{} dominios ↻", sites.len())),
-                        self.site.is_some(),
-                    )
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        let set = v
-                            .data
-                            .tracks
-                            .iter()
-                            .map(|t| t.query.domain.clone())
-                            .collect::<std::collections::BTreeSet<_>>();
-                        v.site = set
-                            .into_iter()
-                            .find(|s| v.site.as_ref().is_none_or(|cur| s > cur));
-                        cx.notify()
-                    })),
-                );
+                let mut filters = row().gap_2();
                 for (i, l) in ["Todos", "EE. UU.", "Canadá", "Ambos", "Escritorio", "Móvil"]
                     .into_iter()
                     .enumerate()
@@ -457,7 +669,9 @@ impl Render for View {
                     if latest.and_then(Scan::rank).is_some_and(|n| n <= 10) {
                         top += 1
                     }
-                    let position = if !t.error.is_empty() {
+                    let position = if current == Some(q) {
+                        "Buscando".into()
+                    } else if !t.error.is_empty() {
                         "Revisar".into()
                     } else {
                         latest.map(Scan::label).unwrap_or_else(|| "En cola".into())
@@ -546,6 +760,217 @@ impl Render for View {
                     ));
                 }
             }
+            4 => {
+                let tracks: Vec<_> = d
+                    .tracks
+                    .iter()
+                    .filter(|t| self.site.as_ref().is_none_or(|s| s == &t.query.domain))
+                    .collect();
+                let other_count = tracks
+                    .iter()
+                    .filter(|t| {
+                        !t.query.market.ends_with("-US") && !t.query.market.ends_with("-CA")
+                    })
+                    .count();
+                if other_count > 0 {
+                    content = content.child(muted(format!(
+                        "Otros mercados · {other_count} seguimientos disponibles en Seguimiento"
+                    )))
+                }
+                let tracks = tracks
+                    .into_iter()
+                    .filter(|t| t.query.market.ends_with("-US") || t.query.market.ends_with("-CA"))
+                    .collect::<Vec<_>>();
+                let mut groups = Vec::new();
+                let mut best = None;
+                let mut measured = 0;
+                let mut top = 0;
+                for t in &tracks {
+                    let q = &t.query;
+                    let key = (
+                        &q.domain,
+                        &q.term,
+                        &q.city,
+                        q.market.split('-').next().unwrap_or(""),
+                        if q.market.ends_with("-US") || q.market.ends_with("-CA") {
+                            ""
+                        } else {
+                            q.market.as_str()
+                        },
+                    );
+                    if !groups.contains(&key) {
+                        groups.push(key)
+                    }
+                    if let Some(s) = d.scans(q).find(|s| !s.manual) {
+                        measured += 1;
+                        if let Some(rank) = s.rank() {
+                            if rank <= 10 {
+                                top += 1
+                            }
+                            best = Some(best.map_or(rank, |n: usize| n.min(rank)));
+                        }
+                    }
+                }
+                let mut stats = row();
+                for (icon, name, value, color) in [
+                    (
+                        I::ScanSearch,
+                        "Palabras",
+                        groups.len().to_string(),
+                        0x83baff,
+                    ),
+                    (
+                        I::Activity,
+                        "Mediciones",
+                        format!("{measured} / {}", tracks.len()),
+                        MINT,
+                    ),
+                    (
+                        I::ChartColumnIncreasing,
+                        "En top 10",
+                        top.to_string(),
+                        0xbda6ff,
+                    ),
+                    (
+                        I::Radar,
+                        "Mejor posición",
+                        best.map(|n| format!("#{n}")).unwrap_or_else(|| "—".into()),
+                        0xffcf78,
+                    ),
+                ] {
+                    stats = stats.child(
+                        card()
+                            .flex_1()
+                            .gap_1()
+                            .child(row().text_color(rgb(color)).child(icon).child(muted(name)))
+                            .child(
+                                div()
+                                    .text_size(px(24.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(value),
+                            ),
+                    );
+                }
+                content = content.child(stats).child(
+                    row()
+                        .mt_2()
+                        .child(
+                            div()
+                                .text_size(px(18.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Posiciones en Google"),
+                        )
+                        .child(div().flex_1())
+                        .child(muted("Última lectura · IP local · Móvil simulado")),
+                );
+                let mut headings = line().child(muted("Palabra clave").flex_1());
+                for (market, icon, label) in [
+                    ("EE. UU.", I::Monitor, "PC"),
+                    ("EE. UU.", I::Smartphone, "Móvil"),
+                    ("Canadá", I::Monitor, "PC"),
+                    ("Canadá", I::Smartphone, "Móvil"),
+                ] {
+                    headings = headings.child(
+                        row()
+                            .gap_1()
+                            .justify_center()
+                            .w(px(111.))
+                            .text_color(rgb(DIM))
+                            .text_size(px(12.))
+                            .child(icon)
+                            .child(format!("{market} · {label}")),
+                    );
+                }
+                content = content.child(headings);
+                for (i, (domain, term, city, lang, other)) in groups.iter().enumerate() {
+                    let mut item = line().py_2().child(
+                        col()
+                            .gap_0()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child((*term).clone()))
+                            .child(
+                                muted(format!("{domain}  ·  {lang}  {city} {other}")).truncate(),
+                            ),
+                    );
+                    for (j, (cc, mobile)) in
+                        [("US", false), ("US", true), ("CA", false), ("CA", true)]
+                            .into_iter()
+                            .enumerate()
+                    {
+                        let track = tracks.iter().find(|t| {
+                            let q = &t.query;
+                            &q.domain == *domain
+                                && &q.term == *term
+                                && &q.city == *city
+                                && q.market == format!("{lang}-{cc}")
+                                && q.mobile == mobile
+                        });
+                        let Some(t) = track else {
+                            item = item.child(muted("—").w(px(111.)).text_center());
+                            continue;
+                        };
+                        let q = t.query.clone();
+                        let mut scans = d.scans(&t.query).filter(|s| !s.manual);
+                        let last = scans.next();
+                        let prior = scans.next();
+                        let (text, color, bg) = if current == Some(&q) {
+                            ("Buscando…".into(), MINT, 0x193b38)
+                        } else if !t.error.is_empty() {
+                            ("Revisar".into(), 0xffbe80, 0x423024)
+                        } else if let Some(s) = last {
+                            let mut text = s.label();
+                            if let (Some(a), Some(b)) = (s.rank(), prior.and_then(Scan::rank)) {
+                                if a != b {
+                                    text.push_str(&format!(
+                                        " {}{}",
+                                        if a < b { "↑" } else { "↓" },
+                                        a.abs_diff(b)
+                                    ))
+                                }
+                            }
+                            if s.rank().is_some() {
+                                (text, MINT, 0x193b38)
+                            } else {
+                                (text, 0xb8c9dd, 0x202c3b)
+                            }
+                        } else {
+                            ("En cola".into(), DIM, 0x191f27)
+                        };
+                        item = item.child(
+                            div()
+                                .id(("pos", i * 4 + j))
+                                .w(px(111.))
+                                .py_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .text_center()
+                                .bg(rgb(bg))
+                                .text_color(rgb(color))
+                                .hover(|s| s.bg(rgb(0x31445a)))
+                                .child(text)
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    v.fill(&q, w, cx);
+                                    v.selected = v.data.scans(&q).find(|s| !s.manual).cloned();
+                                    v.status = v
+                                        .data
+                                        .tracks
+                                        .iter()
+                                        .find(|t| t.query == q)
+                                        .map(|t| t.error.clone())
+                                        .unwrap_or_default();
+                                    v.tab = 1;
+                                    cx.notify()
+                                })),
+                        );
+                    }
+                    list = list.child(item);
+                }
+                if groups.is_empty() {
+                    list = list.child(muted("Añade tu primera palabra clave para empezar."))
+                }
+                list=list.child(muted("Pulsa una posición para ver los enlaces. >8 indica que el dominio no aparece entre los 8 resultados leídos.").mt_3());
+            }
             1 => {
                 if let Some(s) = &self.selected {
                     let q = &s.query;
@@ -591,7 +1016,18 @@ impl Render for View {
                 }
             }
             2 => {
-                for (i, s) in d.history.iter().rev().take(200).enumerate() {
+                for (i, s) in d
+                    .history
+                    .iter()
+                    .rev()
+                    .filter(|s| {
+                        self.site
+                            .as_ref()
+                            .is_none_or(|site| site == &s.query.domain)
+                    })
+                    .take(200)
+                    .enumerate()
+                {
                     let scan = s.clone();
                     list = list.child(
                         line()
@@ -619,7 +1055,11 @@ impl Render for View {
                             ))),
                     );
                 }
-                if d.history.is_empty() {
+                if !d.history.iter().any(|s| {
+                    self.site
+                        .as_ref()
+                        .is_none_or(|site| site == &s.query.domain)
+                }) {
                     list = list.child(muted("Aquí aparecerán las mediciones válidas."));
                 }
             }
@@ -678,7 +1118,7 @@ fn main() {
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(1040.), px(645.))),
+                    window_min_size: Some(size(px(1130.), px(645.))),
                     titlebar: Some(TitlebarOptions {
                         title: Some("SerpVista".into()),
                         ..Default::default()
@@ -700,7 +1140,7 @@ fn main() {
                         let mut v = View {
                             fields,
                             data: Data::default(),
-                            tab: 0,
+                            tab: 4,
                             mobile: false,
                             status: String::new(),
                             busy: false,
@@ -712,17 +1152,36 @@ fn main() {
                         };
                         v.reload();
                         if let Some(t) = v.data.tracks.first() {
+                            v.site = Some(t.query.domain.clone());
                             v.fill(&t.query.clone(), w, cx)
                         }
                         cx.spawn(async move |this, cx| {
+                            let mut last = None;
+                            let mut elapsed = 0;
                             loop {
                                 cx.background_executor()
-                                    .timer(std::time::Duration::from_secs(30))
+                                    .timer(std::time::Duration::from_secs(1))
                                     .await;
+                                elapsed += 1;
+                                let stamp = std::fs::metadata(dir().join("monitor.json"))
+                                    .and_then(|m| m.modified())
+                                    .ok();
+                                let changed = stamp != last;
+                                last = stamp;
                                 if this
                                     .update(cx, |v, cx| {
-                                        v.reload();
-                                        cx.notify()
+                                        if changed {
+                                            v.reload();
+                                        }
+                                        if changed
+                                            || v.busy
+                                            || v.data
+                                                .scanning(chrono::Local::now().timestamp())
+                                                .is_some()
+                                            || elapsed % 30 == 0
+                                        {
+                                            cx.notify()
+                                        }
                                     })
                                     .is_err()
                                 {

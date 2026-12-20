@@ -15,6 +15,12 @@ pub struct Data {
     pub interval: u32,
     pub paused: bool,
     pub heartbeat: i64,
+    #[serde(default)]
+    pub current: Option<Query>,
+    #[serde(default)]
+    pub started: i64,
+    #[serde(default)]
+    pub batch: usize,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Track {
@@ -32,6 +38,21 @@ impl Data {
     }
     pub fn scans<'a>(&'a self, q: &'a Query) -> impl Iterator<Item = &'a Scan> {
         self.history.iter().rev().filter(move |s| &s.query == q)
+    }
+    pub fn scanning(&self, now: i64) -> Option<&Query> {
+        self.current
+            .as_ref()
+            .filter(|_| (0..45).contains(&(now - self.started)))
+    }
+    pub fn pending(&self, now: i64) -> usize {
+        self.tracks
+            .iter()
+            .filter(|t| {
+                t.last == 0
+                    || now - t.last >= i64::from(self.minutes()) * 60
+                    || self.scanning(now) == Some(&t.query)
+            })
+            .count()
     }
     pub fn due(&self, now: i64) -> Option<Query> {
         self.tracks
@@ -105,8 +126,8 @@ pub fn edit<T>(root: &Path, f: impl FnOnce(&mut Data) -> T) -> Result<T> {
     Ok(out)
 }
 pub fn notify(msg: &str) {
-    let _ = Command::new("/usr/bin/osascript")
-        .args([
+    let _ = timed_output(
+        Command::new("/usr/bin/osascript").args([
             "-e",
             "on run argv",
             "-e",
@@ -115,12 +136,24 @@ pub fn notify(msg: &str) {
             "end run",
             "--",
             msg,
-        ])
-        .status();
+        ]),
+        std::time::Duration::from_secs(6),
+    );
 }
 pub fn tick(root: &Path) -> Result<()> {
     let now = Local::now().timestamp();
-    edit(root, |d| d.heartbeat = now)?;
+    fs::create_dir_all(root).map_err(err)?;
+    let lease = File::create(root.join("monitor.lock")).map_err(err)?;
+    match lease.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(e) => return Err(err(e)),
+    }
+    edit(root, |d| {
+        d.heartbeat = now;
+        d.current = None;
+        d.batch = 0;
+    })?;
     for i in 0..8 {
         if i > 0 {
             std::thread::sleep(std::time::Duration::from_secs(5));
@@ -132,6 +165,9 @@ pub fn tick(root: &Path) -> Result<()> {
         let Some(q) = edit(root, |d| {
             let q = d.due(now)?;
             d.tracks.iter_mut().find(|t| t.query == q)?.last = now;
+            d.current = Some(q.clone());
+            d.started = now;
+            d.batch = i + 1;
             Some(q)
         })?
         else {
@@ -141,6 +177,7 @@ pub fn tick(root: &Path) -> Result<()> {
         let failed = result.is_err();
         let blocked = result.as_ref().is_err_and(|e| e == VERIFY);
         let message = edit(root, |d| {
+            d.current = None;
             if blocked {
                 d.paused = true;
             }
@@ -227,6 +264,27 @@ mod tests {
         assert_eq!(d.due(3700), Some(sample()));
         d.paused = true;
         assert!(d.due(9999).is_none());
+    }
+    #[test]
+    fn progress_expires_and_legacy_data_loads() {
+        let mut d: Data = serde_json::from_str(
+            r#"{"heartbeat":0,"interval":60,"history":[],"paused":false,"tracks":[]}"#,
+        )
+        .unwrap();
+        assert!(d.scanning(101).is_none());
+        d.tracks.push(Track {
+            query: sample(),
+            last: 100,
+            error: String::new(),
+        });
+        d.current = Some(sample());
+        d.started = 100;
+        assert_eq!(d.scanning(102), Some(&sample()));
+        assert_eq!(d.pending(102), 1);
+        assert!(d.scanning(146).is_none());
+        assert_eq!(d.pending(146), 0);
+        d.current = None;
+        assert_eq!(d.pending(3700), 1);
     }
     #[test]
     fn changes() {

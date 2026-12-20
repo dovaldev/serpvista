@@ -12,6 +12,12 @@ if launchctl print "$domain/$label" >/dev/null 2>&1; then
 fi
 backup="$HOME/Library/Application Support/SerpVista/backup-$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$backup"
+menulabel=com.dovaldev.serpvista.menu
+menuplist="$HOME/Library/LaunchAgents/$menulabel.plist"
+if launchctl print "$domain/$menulabel" >/dev/null 2>&1; then
+ launchctl bootout "$domain/$menulabel"
+fi
+if [[ -e "$menuplist" ]]; then mv "$menuplist" "$backup/"; fi
 if [[ -e "$app" ]]; then mv "$app" "$backup/"; fi
 if [[ -e "$plist" ]]; then mv "$plist" "$backup/"; fi
 ditto dist/SerpVista.app "$app"
@@ -26,4 +32,12 @@ plutil -insert ProcessType -string Background "$plist"
 plutil -insert LowPriorityIO -bool YES "$plist"
 plutil -lint "$plist"
 launchctl bootstrap "$domain" "$plist"
+plutil -create xml1 "$menuplist"
+plutil -insert Label -string "$menulabel" "$menuplist"
+plutil -insert ProgramArguments -array "$menuplist"
+plutil -insert ProgramArguments.0 -string "$app/Contents/Helpers/SerpVista Menu.app/Contents/MacOS/Status" "$menuplist"
+plutil -insert RunAtLoad -bool YES "$menuplist"
+plutil -insert LimitLoadToSessionType -string Aqua "$menuplist"
+plutil -lint "$menuplist"
+launchctl bootstrap "$domain" "$menuplist"
 open "$app"
