@@ -1,4 +1,4 @@
-// Only inspect the tab created for the current search. Account pages are outside host permissions.
+// Automatic reads use dedicated tabs. A toolbar click can supply a matching desktop page.
 const host = 'com.dovaldev.serpvista'
 const account = 'https://accounts.google.com/AccountChooser?continue=' +
   encodeURIComponent('https://www.google.com/?serpvista=connected')
@@ -70,8 +70,28 @@ async function scan(task) {
   }
 }
 
-function run(action='tick') {
-  if (running) {if (action!=='tick') queued=action;return}
+// Read the verified result once. Google may serve another challenge on a reload.
+async function verifiedPage(tabId,expected) {
+  const tab=await chrome.tabs.get(tabId).catch(()=>null)
+  if (!tab?.url || !sameSearch(tab.url,expected)) return
+  const [page]=await chrome.scripting.executeScript({target:{tabId},files:['read.js']}).catch(()=>[])
+  const value=page?.result
+  if (value?.hits?.length && sameSearch(value.url,expected)) return value
+}
+let checking=false
+async function recover(id,expected) {
+  if (checking || !expected || id==null) return false
+  checking=true
+  try {
+    const page=await verifiedPage(id,new URL(expected))
+    if (!page) return false
+    await chrome.storage.session.remove(['challengeTab','expected'])
+    run('resume',{page})
+    return true
+  } finally {checking=false}
+}
+function run(action='tick',recovery) {
+  if (running) {if (action!=='tick') queued=[action,recovery];return}
   running=true
   const port=chrome.runtime.connectNative(host)
   let finished=false
@@ -80,7 +100,7 @@ function run(action='tick') {
     finished=true
     running=false
     port.disconnect()
-    if (queued) {const next=queued;queued=undefined;run(next)}
+    if (queued) {const next=queued;queued=undefined;run(...next)}
   }
   port.onDisconnect.addListener(()=>{
     if (chrome.runtime.lastError || !finished) {
@@ -92,12 +112,20 @@ function run(action='tick') {
   port.onMessage.addListener(async task=>{
     if (task.type==='search') {
       await badge('…')
-      const result=await scan(task).catch(()=>({status:'error'}))
+      const saved=recovery
+      recovery=undefined
+      const expected=new URL(task.url)
+      const page=saved?.page || (saved?.tabId != null && !task.mobile
+        ? await verifiedPage(saved.tabId,expected).catch(()=>null) : null)
+      const result=page && sameSearch(page.url,expected)
+        ? {status:'ok',page:{hits:page.hits,next:page.next}}
+        : await scan(task).catch(()=>({status:'error'}))
       if (!finished) port.postMessage({...result,url:task.url})
     } else if (task.type==='done') {
       end()
       await badge(task.blocked?'!':task.paused?'II':'')
       await chrome.action.setTitle({title:task.login?'SerpVista · Elegir cuenta de Google':task.blocked?'SerpVista · Verifica y pulsa para reintentar':'SerpVista · Conectado'})
+      if (!task.blocked && !running) await chrome.storage.session.remove(['challengeTab','expected'])
       await chrome.storage.session.set({needsLogin:task.login})
       if (task.openLogin) await login()
     }
@@ -114,16 +142,15 @@ chrome.tabs.onUpdated.addListener(async(id,change,tab)=>{
     if (/^\d{1,3}$/.test(slot)) await chrome.storage.session.set({accountSlot:slot})
     run('signed-in')
   } else if (id===challengeTab && expected && sameSearch(tab.url,new URL(expected))) {
-    const [page]=await chrome.scripting.executeScript({target:{tabId:id},files:['read.js']}).catch(()=>[])
-    if (page?.result?.hits?.length) {
-      await chrome.storage.session.remove(['challengeTab','expected'])
-      run('resume')
+    for (let attempt=0;attempt<4;attempt++) {
+      if (attempt) await sleep(600)
+      if (await recover(id,expected)) break
     }
   }
 })
-chrome.action.onClicked.addListener(async()=>{
+chrome.action.onClicked.addListener(async tab=>{
   if ((await chrome.storage.session.get('needsLogin')).needsLogin) await login()
-  else run('resume')
+  else run('resume',{tabId:tab?.id})
 })
 async function start(action) {
   await chrome.alarms.create('monitor',{periodInMinutes:0.5})
@@ -131,4 +158,8 @@ async function start(action) {
 }
 chrome.runtime.onInstalled.addListener(({reason})=>start(reason==='install'?'install':'tick'))
 chrome.runtime.onStartup.addListener(()=>start('tick'))
-chrome.alarms.onAlarm.addListener(a=>{if(a.name==='monitor')run()})
+chrome.alarms.onAlarm.addListener(async a=>{
+  if (a.name!=='monitor' || running) return
+  const {challengeTab,expected}=await chrome.storage.session.get(['challengeTab','expected'])
+  if (!await recover(challengeTab,expected)) run()
+})
