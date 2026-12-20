@@ -11,6 +11,8 @@ pub type Result<T> = std::result::Result<T, String>;
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Data {
     pub tracks: Vec<Track>,
+    #[serde(default)]
+    pub domains: Vec<String>,
     pub history: Vec<Scan>,
     pub interval: u32,
     pub paused: bool,
@@ -39,6 +41,24 @@ pub struct Progress {
     pub pages: usize,
     pub since: i64,
     pub once: bool,
+    #[serde(default)]
+    pub retries: u8,
+}
+fn result_key(link: &str) -> String {
+    let Ok(mut u) = url::Url::parse(link) else {
+        return link.into();
+    };
+    u.set_fragment(None);
+    let params: Vec<_> = u
+        .query_pairs()
+        .filter(|(k, _)| !k.starts_with("utm_") && !matches!(k.as_ref(), "gclid" | "fbclid"))
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    u.set_query(None);
+    if !params.is_empty() {
+        u.query_pairs_mut().extend_pairs(params);
+    }
+    u.to_string()
 }
 impl Progress {
     pub fn new(query: Query, since: i64, once: bool) -> Self {
@@ -49,13 +69,16 @@ impl Progress {
             pages: 0,
             since,
             once,
+            retries: 0,
         }
     }
     pub fn append(&mut self, page: Page) -> bool {
+        self.retries = 0;
         let before = self.hits.len();
         for hit in page.hits {
+            let key = result_key(&hit.link);
             let duplicate = self.hits.iter().any(|old| {
-                old.link == hit.link
+                result_key(&old.link) == key
                     && (old.title == hit.title || !hit.title.ends_with(" · Solo dominio"))
             });
             if duplicate {
@@ -95,6 +118,34 @@ pub struct Track {
     pub error: String,
 }
 impl Data {
+    pub fn replace_track(&mut self, old: &Query, new: Query) -> Result<()> {
+        if old != &new && self.tracks.iter().any(|t| t.query == new) {
+            return Err("Ya existe esa combinación".into());
+        }
+        let t = self
+            .tracks
+            .iter_mut()
+            .find(|t| t.query == *old)
+            .ok_or("El seguimiento ya no existe")?;
+        if old == &new {
+            return Ok(());
+        }
+        if self.blocked.as_ref() == Some(old) || self.current.as_ref() == Some(old) {
+            return Err("Espera a que termine la página activa o la verificación".into());
+        }
+        if self.priority.as_ref() == Some(old) {
+            self.priority = None
+        }
+        if self.progress.as_ref().is_some_and(|p| p.query == *old) {
+            self.progress = None
+        }
+        *t = Track {
+            query: new,
+            last: 0,
+            error: String::new(),
+        };
+        Ok(())
+    }
     pub fn resume(&mut self) {
         self.paused = false;
         self.blocked = None;
@@ -300,6 +351,10 @@ pub fn tick(root: &Path) -> Result<()> {
                     d.paused = true;
                     d.blocked = Some(q.clone());
                     d.next_at = now + 300;
+                } else if p.retries == 0 {
+                    p.retries = 1;
+                    d.next_at = now + 300;
+                    return None;
                 } else {
                     let p = d.progress.take()?;
                     if !p.hits.is_empty() {
@@ -369,6 +424,23 @@ mod tests {
         Query::new(["example.org", "test", "en-US", ""].map(String::from)).unwrap()
     }
     #[test]
+    fn edit_retains_history() {
+        let mut d = Data::default();
+        let old = sample();
+        let mut new = old.clone();
+        new.term = "edited".into();
+        d.tracks.push(Track {
+            query: old.clone(),
+            last: 42,
+            error: String::new(),
+        });
+        d.record(old.clone(), pasted("https://a.org").unwrap(), false);
+        d.replace_track(&old, new.clone()).unwrap();
+        assert_eq!(d.tracks[0].query, new);
+        assert_eq!(d.history[0].query, old);
+        assert_eq!(d.tracks[0].last, 0);
+    }
+    #[test]
     fn schedule() {
         let mut d = Data::default();
         d.tracks.push(Track {
@@ -416,6 +488,17 @@ mod tests {
                 change
             )
         }
+    }
+    #[test]
+    fn tracking_parameters_do_not_inflate_ranks() {
+        assert_eq!(
+            result_key("https://a.org/?utm_medium=x&id=3&gclid=y#top"),
+            result_key("https://a.org/?id=3")
+        );
+        assert_ne!(
+            result_key("https://a.org/?id=4"),
+            result_key("https://a.org/?id=3")
+        );
     }
     #[test]
     fn hundred_and_duplicates() {

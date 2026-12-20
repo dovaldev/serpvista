@@ -40,5 +40,7 @@ plutil -replace CFBundleIdentifier -string com.dovaldev.serpvista.menu "$status/
 plutil -replace CFBundleExecutable -string Status "$status/Contents/Info.plist"
 plutil -replace CFBundleName -string "SerpVista Menu" "$status/Contents/Info.plist"
 codesign --force -s - "$status"
+swiftc -O mac/Assistant.swift -o "$app/Contents/MacOS/Assistant"
+codesign --force -s - "$app/Contents/MacOS/Assistant"
 codesign --force -s - "$app"
 codesign --verify --deep --strict "$app"

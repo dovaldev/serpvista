@@ -24,6 +24,7 @@ struct ProgressState:Decodable{let query:Query;let hits:[Hit];let pages:Int}
 struct Monitor: Decodable {
     let progress:ProgressState?
     let next_at:Int?
+    let domains: [String]?
     let tracks: [Track]
     let history: [Scan]
     let heartbeat, interval: Int
@@ -68,6 +69,7 @@ struct Snapshot {
             let label = current == q ? "…" : error ? "!" : rank.map{"#\($0)"} ?? scan.map{$0.hits.count>=100 ? ">100" : "\($0.hits.count)/100"} ?? "—"
             rows.append(ResultRow(query:q,label:label,top:(rank ?? 99)<=10,found:rank != nil,error:error))
         }
+        for site in d.domains ?? [] where !sites.contains(site) { sites.append(site) }
         active = current != nil
         if let q=current {
             state="Buscando en Google · Página \((d.progress?.pages ?? 0)+1)"

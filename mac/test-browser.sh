@@ -30,3 +30,7 @@ code=0
 "$work/check" "$url" "$work/verify.html" || code=$?
 test "$code" = 4
 echo "Verification detected"
+echo '<div id="search"></div><script>setTimeout(()=>document.querySelector("#search").innerHTML=\x27<a href="https://late.example/"><h3>Late</h3></a>\x27,2400)</script>' | sed "s/\\\\x27/'/g" > "$work/late.html"
+result=$("$work/check" "$url" "$work/late.html")
+[[ "$result" == *late.example* ]]
+echo "Delayed rendering OK"

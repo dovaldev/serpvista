@@ -50,8 +50,10 @@ final class Browser: NSObject, WKNavigationDelegate, NSWindowDelegate {
             verifiedResults = false
         }
         generation += 1
-        let current = generation
-        DispatchQueue.main.asyncAfter(deadline: .now()+1.5) {
+        extract(webView, generation, false)
+    }
+    func extract(_ webView: WKWebView, _ current: Int, _ retry: Bool) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + (retry ? 3.0 : 1.5)) {
             guard current == self.generation, !webView.isLoading else { return }
             webView.evaluateJavaScript(#"""
             (() => {
@@ -107,6 +109,11 @@ final class Browser: NSObject, WKNavigationDelegate, NSWindowDelegate {
 
             })()
             """#) { value, _ in
+                guard current == self.generation else { return }
+                if !retry, let value=value as? String, value.hasPrefix(#"{"hits":[]"#) {
+                    self.extract(webView, current, true)
+                    return
+                }
                 if self.interactive {
                     guard current == self.generation, let text=value as? String,
                           let bytes=text.data(using:.utf8),

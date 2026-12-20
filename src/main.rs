@@ -1,3 +1,6 @@
+use gpui_kit::prelude::FluentBuilder;
+mod assistant;
+mod competition;
 mod search;
 mod store;
 use gpui_kit::{
@@ -72,11 +75,36 @@ struct View {
     filter: usize,
     market: usize,
     site: Option<String>,
+    editing: Option<Query>,
+    key: bool,
+    report: Option<competition::Report>,
+    review: Vec<String>,
+    source: String,
+    seed: Option<Query>,
+}
+fn reading(d: &Data, q: &Query) -> Option<Scan> {
+    d.progress
+        .as_ref()
+        .filter(|p| &p.query == q)
+        .map(|p| Scan {
+            query: q.clone(),
+            hits: p.hits.clone(),
+            manual: false,
+            time: "En curso".into(),
+        })
+        .or_else(|| d.scans(q).find(|s| !s.manual).cloned())
 }
 impl View {
     fn reload(&mut self) {
         match load(&dir()) {
-            Ok(d) => self.data = d,
+            Ok(d) => {
+                if let Some(s) = &self.selected
+                    && s.time == "En curso"
+                {
+                    self.selected = reading(&d, &s.query);
+                }
+                self.data = d
+            }
             Err(e) => self.status = e,
         }
     }
@@ -116,10 +144,158 @@ impl View {
         self.selected = self.data.scans(&q).next().cloned();
         self.tab = 1;
     }
+    fn compare(&mut self, manual: bool, cx: &mut Context<Self>) -> store::Result<()> {
+        if self.busy {
+            return Err("Hay otra solicitud en curso".into());
+        }
+        let q = self.query(cx)?;
+        let hits = if manual {
+            pasted(
+                &cx.read_from_clipboard()
+                    .and_then(|i| i.text())
+                    .unwrap_or_default(),
+            )?
+        } else {
+            reading(&self.data,&q).ok_or("Falta una lectura de esta consulta. Abre una posición en Resumen o pega las URL.")?.hits
+        };
+        self.site = Some(q.domain.clone());
+        self.report = None;
+        self.busy = true;
+        self.tab = 6;
+        self.status = "Leyendo páginas públicas de una en una…".into();
+        cx.spawn(async move |this, cx| {
+            let site = q.domain.clone();
+            let result = cx
+                .background_spawn(async move { competition::build(q, hits, manual) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                v.busy = false;
+                v.status = match result {
+                    Ok(report) if v.site.as_ref() == Some(&site) => {
+                        v.report = Some(report);
+                        "Informe guardado en este Mac".into()
+                    }
+                    Ok(_) => "Informe guardado en la carpeta Informes".into(),
+                    Err(e) => e,
+                };
+                cx.notify()
+            });
+        })
+        .detach();
+        Ok(())
+    }
+    fn ai(&mut self, action: &'static str, cx: &mut Context<Self>) -> store::Result<()> {
+        if self.busy {
+            return Err("Hay otra solicitud en curso".into());
+        }
+        let seed = if action == "configure" {
+            None
+        } else {
+            let q = self.query(cx)?;
+            if self.site.as_ref().is_some_and(|s| s != &q.domain) {
+                return Err(
+                    "Selecciona el dominio en la barra lateral antes de enviarlo a la IA.".into(),
+                );
+            }
+            Some(q)
+        };
+        let body = if action == "compare" {
+            let report = self.report.as_ref().ok_or("Genera un informe primero")?;
+            if seed.as_ref() != Some(&report.query) {
+                return Err("Genera el informe para los datos actuales".into());
+            }
+            serde_json::json!({"report":report.rows}).to_string()
+        } else {
+            seed.as_ref()
+                .map(|q| assistant::payload(&self.data, q))
+                .unwrap_or_default()
+        };
+        self.busy = true;
+        self.status = if action == "configure" {
+            "Configurando el Llavero…"
+        } else {
+            "Consultando DeepSeek…"
+        }
+        .into();
+        cx.spawn(async move |this, cx| {
+            let (result, key) = cx
+                .background_spawn(async move {
+                    let result = assistant::run(action, body);
+                    (result, assistant::configured())
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                v.busy = false;
+                v.key = key;
+                v.status.clear();
+                if let Some(q) = &seed {
+                    if v.site.as_ref().is_some_and(|s| s != &q.domain) {
+                        cx.notify();
+                        return;
+                    }
+                }
+                match result {
+                    Ok(_) if action == "configure" => {
+                        v.status =
+                            "Clave guardada en el Llavero. Aún no se ha probado con el proveedor."
+                                .into()
+                    }
+                    Ok(rows) if action == "ideas" => {
+                        v.ideas = rows;
+                        v.source = "DeepSeek".into();
+                        v.seed = seed;
+                        v.tab = 3
+                    }
+                    Ok(rows) if action == "compare" => {
+                        if let Some(report) = v.report.as_mut() {
+                            let mut items = vec!["DeepSeek · Propuestas para revisar".to_string()];
+                            items.extend(rows);
+                            report.rows.splice(2..2, items);
+                            if std::fs::write(&report.file, report.rows.join("\n\n")).is_err() {
+                                v.status = "No se pudo actualizar el archivo".into()
+                            }
+                            v.tab = 6;
+                        }
+                    }
+                    Ok(rows) => {
+                        v.review = rows;
+                        v.tab = 5;
+                    }
+                    Err(e) => v.status = e,
+                };
+                cx.notify()
+            });
+        })
+        .detach();
+        Ok(())
+    }
     fn act(&mut self, id: usize, cx: &mut Context<Self>) -> store::Result<()> {
+        if id == 6 {
+            let host = self.fields[0].read(cx).value().to_string();
+            let domain = Query::new([host, "domain".into(), "en-US".into(), "".into()])?.domain;
+            edit(&dir(), |d| {
+                if !d.domains.contains(&domain) {
+                    d.domains.push(domain.clone())
+                }
+            })?;
+            self.reload();
+            self.site = Some(domain);
+            self.editing = None;
+            self.tab = 4;
+            self.status = "Dominio listo. Añade tu primera palabra clave.".into();
+            return Ok(());
+        }
         let q = self.query(cx)?;
         match id {
             0 => {
+                if let Some(old) = self.editing.clone() {
+                    edit(&dir(), |d| d.replace_track(&old, q.clone()))??;
+                    self.editing = None;
+                    self.site = Some(q.domain.clone());
+                    self.reload();
+                    self.status = "Cambios guardados. Se conserva el historial original.".into();
+                    return Ok(());
+                }
                 if self.data.tracks.iter().any(|t| t.query == q) {
                     return Err("Ya estás siguiendo esta consulta".into());
                 }
@@ -191,14 +367,25 @@ impl View {
                     return Err("Ya hay una consulta en curso".into());
                 }
                 self.busy = true;
+                self.site = Some(q.domain.clone());
+                self.ideas.clear();
+                self.editing = None;
+                self.seed = None;
                 self.status = "Consultando sugerencias…".into();
                 cx.spawn(async move |this, cx| {
-                    let result = cx.background_spawn(async move { suggest(&q) }).await;
+                    let lookup = q.clone();
+                    let result = cx.background_spawn(async move { suggest(&lookup) }).await;
                     let _ = this.update(cx, |v, cx| {
                         v.busy = false;
                         v.status.clear();
                         match result {
                             Ok(ideas) => {
+                                if v.site.as_ref().is_some_and(|s| s != &q.domain) {
+                                    cx.notify();
+                                    return;
+                                }
+                                v.source = "Google".into();
+                                v.seed = Some(q);
                                 v.ideas = ideas;
                                 v.tab = 3;
                             }
@@ -223,6 +410,11 @@ impl Render for View {
         for t in &d.tracks {
             if !sites.contains(&t.query.domain) {
                 sites.push(t.query.domain.clone())
+            }
+        }
+        for name in &d.domains {
+            if !sites.contains(name) {
+                sites.push(name.clone())
             }
         }
         let mut domains = col()
@@ -272,6 +464,10 @@ impl Render for View {
                         v.market = 0;
                         v.status.clear();
                         v.ideas.clear();
+                        v.report = None;
+                        v.review.clear();
+                        v.editing = None;
+                        v.seed = None;
                         v.selected = None;
                         if let Some(t) = v
                             .data
@@ -280,8 +476,11 @@ impl Render for View {
                             .find(|t| Some(&t.query.domain) == v.site.as_ref())
                         {
                             v.fill(&t.query.clone(), w, cx);
+                        } else if let Some(name) = v.site.clone() {
+                            v.fields[0].update(cx, |f, cx| f.set_value(name, w, cx));
+                            v.fields[1].update(cx, |f, cx| f.set_value("", w, cx));
                         }
-                        if v.tab != 2 && v.tab != 0 {
+                        if v.tab == 1 {
                             v.tab = 4;
                         }
                         cx.notify()
@@ -295,6 +494,8 @@ impl Render for View {
             "Historial",
             "Ideas de palabras",
             "Resumen",
+            "IA · DeepSeek",
+            "Competencia",
         ];
         let mut side = col()
             .w(px(232.))
@@ -321,6 +522,8 @@ impl Render for View {
             (1, I::ScanSearch),
             (2, I::Clock),
             (3, I::Lightbulb),
+            (6, I::ChartColumnIncreasing),
+            (5, I::Sparkles),
         ] {
             side = side.child(
                 row()
@@ -336,13 +539,17 @@ impl Render for View {
                     .child(names[i])
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.tab = i;
+                        v.editing = None;
                         v.reload();
                         cx.notify()
                     })),
             );
         }
         side = side
-            .child(muted(format!("DOMINIOS  ·  {}", sites.len())).mt_2())
+            .child(row().justify_between().mt_1().child(muted(format!("DOMINIOS · {}",sites.len()))).child(button("newdomain","+ Añadir",false).on_click(cx.listener(|v,_,w,cx|{
+ v.tab=0;v.site=None;v.editing=None;v.status="Introduce un dominio y pulsa Guardar dominio. Puedes añadir palabras después.".into();v.ideas.clear();v.report=None;v.review.clear();
+ for (i,val) in ["","","en-US",""].into_iter().enumerate(){v.fields[i].update(cx,|f,cx|f.set_value(val,w,cx));}cx.notify()
+ }))))
             .child(domains)
             .child(div().h(px(1.)).bg(rgb(BORDER)))
             .child(
@@ -424,7 +631,11 @@ impl Render for View {
             })),
         );
         for (id, label) in [
-            "+ Seguir",
+            if self.editing.is_some() {
+                "Guardar cambios"
+            } else {
+                "+ Seguir"
+            },
             "Abrir sesión",
             "Pegar URLs",
             "Priorizar",
@@ -443,7 +654,7 @@ impl Render for View {
                 }),
             ));
         }
-        if self.tab == 0 {
+        if self.tab == 0 && self.editing.is_none() {
             controls = controls.child(button("four", "+ US y CA × 2", true).on_click(cx.listener(
                 |v, _, _, cx| {
                     v.status.clear();
@@ -468,10 +679,33 @@ impl Render for View {
                     names[self.tab].to_owned()
                 }),
         );
+        if self.tab == 0 {
+            if self.editing.is_some() {
+                header = header.child(button("cancel", "Cancelar edición", false).on_click(
+                    cx.listener(|v, _, w, cx| {
+                        if let Some(q) = v.editing.take() {
+                            v.fill(&q, w, cx)
+                        }
+                        v.status.clear();
+                        cx.notify()
+                    }),
+                ));
+            } else {
+                header = header.child(button("domain-save", "Guardar dominio", true).on_click(
+                    cx.listener(|v, _, _, cx| {
+                        if let Err(e) = v.act(6, cx) {
+                            v.status = e
+                        }
+                        cx.notify()
+                    }),
+                ));
+            }
+        }
         if self.tab == 4 {
             header = header.child(button("add", "+ Palabra clave", true).on_click(cx.listener(
                 |v, _, w, cx| {
                     v.tab = 0;
+                    v.editing = None;
                     v.fields[1].update(cx, |f, cx| f.set_value("", w, cx));
                     cx.notify()
                 },
@@ -493,7 +727,102 @@ impl Render for View {
             })),
         );
         let mut content = col().flex_1().min_w_0().p_5().gap_3().child(header);
-        if self.tab != 4 && self.tab != 2 {
+        if self.tab == 6 {
+            let mut actions = row().child(
+                button(
+                    "switch",
+                    if self.mobile {
+                        "Móvil ↔"
+                    } else {
+                        "Escritorio ↔"
+                    },
+                    false,
+                )
+                .on_click(cx.listener(|v, _, _, cx| {
+                    v.mobile = !v.mobile;
+                    cx.notify()
+                })),
+            );
+            for (i, label) in [
+                "Analizar resultados",
+                "Analizar URL copiadas",
+                "Priorizar con IA",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                actions = actions.child(button(("comp", i), label, i == 0).on_click(cx.listener(
+                    move |v, _, _, cx| {
+                        if i == 2 && !v.key {
+                            v.tab = 5;
+                            v.status = "Añade tu clave y vuelve a Competencia.".into()
+                        } else if let Err(e) = if i == 2 {
+                            v.ai("compare", cx)
+                        } else {
+                            v.compare(i == 1, cx)
+                        } {
+                            v.status = e
+                        }
+                        cx.notify()
+                    },
+                )));
+            }
+            if let Some(r) = &self.report {
+                let path = r.file.clone();
+                actions = actions.child(
+                    button("file", "Ver TXT", false)
+                        .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                )
+            }
+            content=content.child(card().child(form).child(actions)
+            .child(muted("Hasta 5 rivales · Una URL HTTPS por línea, incluida tu página · La IA recibe el informe con URL y puede consumir créditos.")));
+        } else if self.tab == 5 || self.tab == 3 {
+            let mut actions = row();
+            if self.tab == 3 {
+                actions = actions.child(button("discover", "Buscar en Google", true).on_click(
+                    cx.listener(|v, _, _, cx| {
+                        if let Err(e) = v.act(4, cx) {
+                            v.status = e
+                        }
+                        cx.notify()
+                    }),
+                ));
+            }
+            for (i, action, label) in [
+                (
+                    0,
+                    "configure",
+                    if self.key {
+                        "Gestionar clave"
+                    } else {
+                        "Añadir clave"
+                    },
+                ),
+                (1, "ideas", "Ideas con IA"),
+                (2, "review", "Analizar posiciones"),
+            ] {
+                if self.tab == 3 && i != 1 {
+                    continue;
+                }
+                actions = actions.child(
+                    button(
+                        ("ai", i as usize),
+                        label,
+                        self.tab == 5 && (i == 0 && !self.key || i == 1 && self.key),
+                    )
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if i != 0 && !v.key {
+                            v.tab = 5;
+                            v.status = "Configura tu clave antes de usar DeepSeek.".into();
+                        } else if let Err(e) = v.ai(action, cx) {
+                            v.status = e
+                        }
+                        cx.notify()
+                    })),
+                );
+            }
+            content = content.child(card().child(form).child(actions));
+        } else if self.tab != 4 && self.tab != 2 {
             content=content.child(card().gap_2().child(form).child(controls).child(muted("País solicitado a Google · IP local · Ciudad añadida a la consulta · Móvil simulado")));
         }
         let pending = d.pending(now);
@@ -546,7 +875,16 @@ impl Render for View {
             )
         } else if let Some(p) = progress {
             (
-                format!("Página {} · {} / 100", p.pages + 1, p.hits.len()),
+                format!(
+                    "{} {} · {} / 100",
+                    if p.retries > 0 {
+                        "Reintento pág."
+                    } else {
+                        "Página"
+                    },
+                    p.pages + 1,
+                    p.hits.len()
+                ),
                 format!(
                     "Desde {when} · {} · {} · {}",
                     p.query.term,
@@ -702,6 +1040,7 @@ impl Render for View {
                     let previous = prior.map(Scan::label).unwrap_or_else(|| "—".into());
                     let query = q.clone();
                     let remove = q.clone();
+                    let to_edit = q.clone();
                     list = list.child(
                         line()
                             .child(
@@ -714,12 +1053,12 @@ impl Render for View {
                             )
                             .child(cell(q.place(), 98.))
                             .child(cell(q.device(), 80.))
-                            .child(cell(position, 62.).text_color(rgb(if t.error.is_empty() {
+                            .child(cell(position, 78.).text_color(rgb(if t.error.is_empty() {
                                 MINT
                             } else {
                                 0xffc288
                             })))
-                            .child(cell(previous, 55.))
+                            .child(cell(previous, 77.))
                             .child(button(("view", i), "Ver", false).on_click(cx.listener(
                                 move |v, _, w, cx| {
                                     v.fill(&query, w, cx);
@@ -735,6 +1074,7 @@ impl Render for View {
                                     cx.notify()
                                 },
                             )))
+                            .child(button(("edit",i),"Editar",false).on_click(cx.listener(move|v,_,w,cx|{v.fill(&to_edit,w,cx);v.editing=Some(to_edit.clone());v.status="Editando este mercado y dispositivo. El historial anterior se conserva.".into();cx.notify()})))
                             .child(button(("remove", i), "Quitar", false).on_click(cx.listener(
                                 move |v, _, _, cx| {
                                     v.change(|d| d.tracks.retain(|t| t.query != remove));
@@ -773,9 +1113,9 @@ impl Render for View {
                             .child(div().flex_1().child("Consulta / Dominio"))
                             .child(cell("Mercado", 98.))
                             .child(cell("Equipo", 80.))
-                            .child(cell("Actual", 62.))
-                            .child(cell("Antes", 55.))
-                            .child(div().w(px(132.))),
+                            .child(cell("Actual", 78.))
+                            .child(cell("Antes", 77.))
+                            .child(div().w(px(216.))),
                     );
                 if count == 0 {
                     list = list.child(muted(
@@ -937,12 +1277,22 @@ impl Render for View {
                         let mut scans = d.scans(&t.query).filter(|s| !s.manual);
                         let last = scans.next();
                         let prior = scans.next();
+                        let depth = progress
+                            .filter(|p| p.query == q)
+                            .map(|p| p.hits.len())
+                            .or_else(|| last.map(|s| s.hits.len()))
+                            .unwrap_or(0);
                         let (text, color, bg) = if !d.paused
                             && let Some(p) = progress.filter(|p| p.query == q)
                         {
                             (format!("{} / 100", p.hits.len()), MINT, 0x193b38)
                         } else if !t.error.is_empty() {
-                            ("Revisar".into(), 0xffbe80, 0x423024)
+                            (
+                                last.map(|s| format!("{} !", s.label()))
+                                    .unwrap_or_else(|| "Revisar".into()),
+                                0xffbe80,
+                                0x423024,
+                            )
                         } else if let Some(s) = last {
                             let mut text = s.label();
                             if let (Some(a), Some(b)) = (s.rank(), prior.and_then(Scan::rank)) {
@@ -974,9 +1324,24 @@ impl Render for View {
                                 .text_color(rgb(color))
                                 .hover(|s| s.bg(rgb(0x31445a)))
                                 .child(text)
+                                .child(
+                                    div()
+                                        .mt_1()
+                                        .mx_2()
+                                        .rounded_full()
+                                        .bg(rgb(0x121921))
+                                        .h(px(3.))
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .rounded_full()
+                                                .bg(rgb(color))
+                                                .w(relative(depth.min(100) as f32 / 100.)),
+                                        ),
+                                )
                                 .on_click(cx.listener(move |v, _, w, cx| {
                                     v.fill(&q, w, cx);
-                                    v.selected = v.data.scans(&q).find(|s| !s.manual).cloned();
+                                    v.selected = reading(&v.data, &q);
                                     v.status = v
                                         .data
                                         .tracks
@@ -994,7 +1359,7 @@ impl Render for View {
                 if groups.is_empty() {
                     list = list.child(muted("Añade tu primera palabra clave para empezar."))
                 }
-                list=list.child(muted("Pulsa para ver enlaces. «8 leídos» es parcial. «>100» indica ausencia entre 100 resultados únicos.").mt_3());
+                list=list.child(muted("Barra = resultados leídos de 100 · ! = lectura interrumpida · Pulsa para ver los enlaces.").mt_3());
             }
             1 => {
                 if let Some(s) = &self.selected {
@@ -1088,21 +1453,89 @@ impl Render for View {
                     list = list.child(muted("Aquí aparecerán las mediciones válidas."));
                 }
             }
+            6 => {
+                if let Some(report) = &self.report {
+                    for text in &report.rows {
+                        let strong = text.starts_with("Competidor ")
+                            || text.starts_with("Tu web")
+                            || text.starts_with("Prioridades")
+                            || text.starts_with("DeepSeek");
+                        list = list.child(
+                            div()
+                                .flex_shrink_0()
+                                .p_2()
+                                .rounded_md()
+                                .when(strong, |v| v.bg(rgb(0x193b38)).text_color(rgb(MINT)))
+                                .child(text.clone()),
+                        );
+                    }
+                } else {
+                    list=list.child(card().gap_3().child("Compara tu contenido con el de otras webs")
+                .child(muted("Abre una posición en Resumen y elige Competencia. Puedes usar los resultados guardados o copiar una lista de URL públicas y pulsar Analizar URL copiadas."))
+                .child(muted("Si falta tu página se usa la portada. Las URL se leen sin parámetros ni sesión. El informe local incluye títulos, encabezados, términos y oportunidades.")))
+                }
+            }
+            5 => {
+                list=list.child(card().gap_3()
+ .child(row().text_color(rgb(0xb9b0ff)).child(I::Sparkles).child(div().font_weight(FontWeight::BOLD).text_size(px(19.)).child("DeepSeek V4.1 Flash")).child(div().flex_1()).child(muted("Command Code API")))
+ .child(muted(if self.key{"Clave guardada en el Llavero de macOS"}else{"Sin clave · Puedes seguir usando Google sin IA"}))
+ .child("Genera palabras relacionadas o pide tres acciones SEO basadas en las mediciones de esta web.")
+ .child(muted("Solo bajo petición · Se envían el dominio, la palabra, el mercado y hasta 100 seguimientos de esa web. Puede consumir créditos."))
+ .child(button("keys","Abrir Command Code",false).on_click(|_,_,cx|cx.open_url("https://commandcode.ai/docs/provider"))));
+                for (i, text) in self.review.iter().enumerate() {
+                    list = list.child(
+                        line()
+                            .items_start()
+                            .child(div().text_color(rgb(MINT)).child(format!("{:02}", i + 1)))
+                            .child(div().flex_1().min_w_0().child(text.clone())),
+                    );
+                }
+            }
             _ => {
-                list = list.child(muted(
-                    "Escribe una consulta y pulsa Ideas para consultar las sugerencias de Google.",
-                ));
+                let hint = if let Some(q) = &self.seed {
+                    format!(
+                        "{} · {} · {} · {} ideas",
+                        self.source,
+                        q.domain,
+                        q.market,
+                        self.ideas.len()
+                    )
+                } else {
+                    "Escribe un término y elige una fuente. Google no necesita clave.".into()
+                };
+                list = list.child(muted(hint).mb_2());
                 for (i, idea) in self.ideas.iter().enumerate() {
                     let val = idea.clone();
-                    list = list.child(line().justify_between().child(idea.clone()).child(
-                        button(("use", i), "Usar", false).on_click(cx.listener(
-                            move |v, _, w, cx| {
-                                v.fields[1].update(cx, |f, cx| f.set_value(val.clone(), w, cx));
-                                v.tab = 0;
-                                cx.notify()
-                            },
-                        )),
-                    ));
+                    let keyword = idea.clone();
+                    let origin = self.seed.clone();
+                    list = list.child(
+                        line()
+                            .child(div().min_w_0().flex_1().truncate().child(idea.clone()))
+                            .child(button(("trackidea", i), "+ US y CA", false).on_click(
+                                cx.listener(move |v, _, w, cx| {
+                                    if let Some(mut q) = origin.clone() {
+                                        q.term = keyword.clone();
+                                        v.fill(&q, w, cx);
+                                        v.editing = None;
+                                        if let Err(e) = v.act(5, cx) {
+                                            v.status = e
+                                        }
+                                    }
+                                    cx.notify()
+                                }),
+                            ))
+                            .child(button(("use", i), "Usar", false).on_click(cx.listener(
+                                move |v, _, w, cx| {
+                                    v.editing = None;
+                                    if let Some(q) = v.seed.clone() {
+                                        v.fill(&q, w, cx);
+                                    }
+                                    v.fields[1].update(cx, |f, cx| f.set_value(val.clone(), w, cx));
+                                    v.tab = 0;
+                                    cx.notify()
+                                },
+                            ))),
+                    );
                 }
             }
         }
@@ -1174,11 +1607,20 @@ fn main() {
                             filter: 0,
                             market: 0,
                             site: None,
+                            editing: None,
+                            key: assistant::configured(),
+                            report: None,
+                            review: vec![],
+                            source: String::new(),
+                            seed: None,
                         };
                         v.reload();
                         if let Some(t) = v.data.tracks.first() {
                             v.site = Some(t.query.domain.clone());
                             v.fill(&t.query.clone(), w, cx)
+                        } else if let Some(name) = v.data.domains.first().cloned() {
+                            v.site = Some(name.clone());
+                            v.fields[0].update(cx, |f, cx| f.set_value(name, w, cx));
                         }
                         cx.spawn(async move |this, cx| {
                             let mut last = None;

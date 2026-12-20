@@ -29,19 +29,39 @@ The installer places an ad hoc signed build in `~/Applications/SerpVista.app` an
 
 You can also request Google autocomplete suggestions or paste ordered URLs from the clipboard, one per line. Suggestions do not measure search volume. Manual readings are marked separately in the CSV export. Exports follow the selected domain.
 
+You can save an empty domain from the sidebar and add its terms later. Edit a tracked combination to change the query, market, city, or device. The old readings keep their original query. The ideas view lets you edit a suggestion or add it to both devices in both North American markets.
+
+## Compare public pages
+
+Click a result in the overview and open the competitor view. Analyze the current query or copy a list of public HTTPS URLs, one per line, including your own landing page. The comparison uses the first five distinct competing hosts and one page per host. Use additional lists for other pages. It falls back to your homepage if no matching URL is present. A homepage is labeled separately because Google may have hidden the actual landing URL.
+
+The local reader makes sequential requests with a dedicated user agent. It checks robots.txt, pins a public IPv4 address, skips redirects, removes query strings and fragments, and does not run JavaScript or use browser cookies. Use direct, public URLs only. Blocked sites, large responses and pages that require JavaScript may be missing. Each report is saved as plain text in `~/Library/Application Support/SerpVista/Informes`.
+
+The report compares a sample of titles, headings, descriptions and paragraphs. Frequent terms are weighted toward titles and main headings. A term missing from the sample might appear elsewhere on the page. These observations cannot establish competitor search traffic, keyword rankings or the cause of a ranking difference.
+
+## Optional AI assistant
+
+Open the AI view and enter a [Command Code Provider API](https://commandcode.ai/docs/provider) key in the secure macOS dialog. The helper uses the macOS Keychain. You can replace or remove the local key in that dialog. To revoke it, use Command Code. Never commit a key or paste it into a keyword field.
+
+On request, DeepSeek V4.1 Flash can suggest terms or recommend SEO actions. Each request sends the seed (including the domain, term, market, optional city and device) and up to 100 tracked combinations for that domain with their latest automatic rank, result count and error flag to Command Code. These two actions exclude result links, titles and other domains. The separate competitor prioritization action sends the displayed comparison report, including page URLs and public excerpts, to the provider and appends the suggested experiments to the local report. Provider access and credits may be required. The scheduler never calls AI. Suggestions require your action before tracking, and AI cannot change rankings or handle verification.
+
+To check local Keychain operations without provider traffic, run `dist/SerpVista.app/Contents/MacOS/Assistant selftest` after building. The test uses a temporary random account.
+
 ## How to read a rank
 
 - `#17` means the first matching hostname or subdomain was the 17th unique result identified by the reader.
 - `>100` means 100 unique results were read without a match.
 - A smaller count without a match is partial. For example, 8 of 100 means only eight results were observed. It does not establish a rank of 9 or a position outside the top 100.
 
-The reader follows available result pages, stopping on a match, 100 unique results, no new results, missing navigation, or a 20-page safety limit. Page offsets do not count as results. When a redirect hides its destination, the reader uses the displayed domain and title. Those links open the site's homepage. Google layouts, ads, search features, duplicate links, and changes between pages can affect the count. Results are observations from this Mac, not an official or guaranteed ranking.
+The reader follows available result pages, stopping on a match, 100 unique results, no new results, missing navigation, or a 20-page safety limit. Page offsets do not count as results. The overview bars show the fraction of 100 results read. The reader ignores URL fragments and common campaign parameters when checking for duplicates. When a redirect hides its destination, the reader uses the displayed domain and title. Those links open the site's homepage. Google layouts, ads, search features, duplicate links, and changes between pages can affect the count. Results are observations from this Mac, not an official or guaranteed ranking.
 
 ## Scheduling and verification
 
 The monitor checks for work every 30 seconds. It starts at most one scheduled results page per check, with a minimum of 90 seconds between requests. It saves progress between pages and exits while idle. After an interruption longer than the one-hour scan window, it starts that search over to avoid combining stale pages.
 
 The default 60-minute interval is the minimum time before a finished query becomes eligible again. It is not a deadline for the entire queue. Large queues can take many hours. The Mac must be awake and the user signed in.
+
+For a blank page, WebKit checks the rendered document again after three seconds. A failed page gets one delayed retry after five minutes while keeping earlier pages. A second failure preserves any partial reading.
 
 If Google requests consent or verification, the queue pauses. Open the verification window, complete the step yourself, and close it once results are visible. A recognized results page allows the dashboard to resume the queue. Otherwise use the resume button after verification. The monitor waits at least five minutes from the challenge before making another scheduled request. It does not solve CAPTCHAs. Notifications depend on macOS permissions.
 

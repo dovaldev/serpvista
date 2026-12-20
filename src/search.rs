@@ -133,7 +133,25 @@ pub fn suggest(q: &Query) -> Result<Vec<String>, String> {
     let data = fetch(q.url(true))?;
     let v: serde_json::Value =
         serde_json::from_str(&data).map_err(|_| "Respuesta no reconocida")?;
-    serde_json::from_value(v[1].clone()).map_err(|_| "No se recibieron sugerencias".into())
+    let values: Vec<String> =
+        serde_json::from_value(v[1].clone()).map_err(|_| "No se recibieron sugerencias")?;
+    let mut unique = vec![];
+    for item in values {
+        let val = item.trim();
+        if !val.is_empty()
+            && val.to_lowercase() != q.term.to_lowercase()
+            && !unique
+                .iter()
+                .any(|old: &String| old.eq_ignore_ascii_case(val))
+        {
+            unique.push(val.to_string());
+        }
+    }
+    if unique.is_empty() {
+        Err("Google no ofreció variantes. Prueba un término más corto.".into())
+    } else {
+        Ok(unique)
+    }
 }
 pub fn pasted(s: &str) -> Result<Vec<Hit>, String> {
     let hits = s
