@@ -108,7 +108,7 @@ fn age(scan: Option<&Scan>, now: i64) -> String {
         .map(|t| format!("hace {}", duration(now - t)))
         .unwrap_or_else(|| s.time.clone())
 }
-fn remaining(hits: usize, pages: usize, wait: i64) -> String {
+fn remaining(hits: usize, pages: usize, wait: i64, fast: bool) -> String {
     let left = 100usize.saturating_sub(hits);
     if hits == 0 || pages == 0 || left == 0 {
         return format!("Faltan {left} para 100");
@@ -116,6 +116,10 @@ fn remaining(hits: usize, pages: usize, wait: i64) -> String {
     let more = (left * pages).div_ceil(hits);
     if pages + more > 20 {
         return format!("Faltan {left} para 100");
+    }
+    if fast {
+        let seconds = wait.max(0) + (more as i64 - 1) * 6 + 2;
+        return format!("Faltan {left} para 100 · ≈ {seconds} s");
     }
     let seconds = wait.max(0) + (more as i64 - 1) * (store::SPACING + 15) + 15;
     format!(
@@ -131,10 +135,10 @@ fn live_timing() {
     assert_eq!(duration(3660), "1 h 1 min");
     assert_eq!(duration(94000), "1 d 2 h");
     assert_eq!(
-        remaining(54, 6, 60),
+        remaining(54, 6, 60, false),
         "Faltan 46 para 100 · ≈ 10 min al ritmo actual"
     );
-    assert_eq!(remaining(0, 0, 10), "Faltan 100 para 100");
+    assert_eq!(remaining(0, 0, 10, false), "Faltan 100 para 100");
     let mut s:Scan=serde_json::from_str(r#"{"query":{"domain":"example.org","term":"test","market":"en-US","mobile":false,"city":""},"hits":[],"time":"20/12/2026 · 12:17","manual":false}"#).unwrap();
     let now = chrono::NaiveDateTime::parse_from_str("2026-12-20 12:20", "%Y-%m-%d %H:%M")
         .unwrap()
@@ -689,6 +693,13 @@ impl Render for View {
                     cx.notify()
                 })),
             )
+            .when(d.chrome,|sidebar| sidebar.child(button("fast-mode",if d.fast(now){
+               format!("Ultra · {} min · Parar",(d.fast_until-now+59)/60)
+            }else{"Ultrarrápido · 1 h".into()},d.fast(now)).on_click(cx.listener(|v,_,_,cx|{
+                let now=chrono::Local::now().timestamp();
+                v.change(|d|d.set_fast(now,!d.fast(now)));
+                v.status.clear();cx.notify()
+            }))))
             .child(
                 button("freq", format!("Cada {} min  ↻", d.minutes()), false).on_click(
                     cx.listener(|v, _, _, cx| {
@@ -1067,7 +1078,8 @@ impl Render for View {
             } else {
                 // At least one request per preceding query and one more for an unfinished page sequence.
                 let ahead = i as i64 + i64::from(progress.is_some() && current.is_none());
-                let seconds = (d.next_at - now).max(0) + ahead * SPACING;
+                let seconds =
+                    (d.next_at - now).max(0) + ahead * if d.fast(now) { 5 } else { SPACING };
                 if seconds == 0 {
                     "Próximo turno".into()
                 } else {
@@ -1143,12 +1155,17 @@ impl Render for View {
             (
                 "En espera".into(),
                 format!(
-                    "{} pendientes · {} · Mínimo 90 s entre páginas",
+                    "{} pendientes · {} · {}",
                     pending,
                     if d.next_at > now {
                         format!("Desde {when}")
                     } else {
                         "Próximo ciclo ≤ 30 s".into()
+                    },
+                    if d.fast(now) {
+                        "Ultrarrápido · 5–6 s"
+                    } else {
+                        "Mínimo 90 s entre páginas"
                     }
                 ),
             )
@@ -1202,7 +1219,13 @@ impl Render for View {
             let next = if current.is_some() {
                 "Leyendo página".into()
             } else if wait > 0 {
-                format!("Próxima página en ≥ {wait} s")
+                if wait > 90 {
+                    "Espera tras incidencia".to_string() + &format!(" · {wait} s")
+                } else if d.fast(now) {
+                    format!("Ultra · próxima en ≈ {wait} s")
+                } else {
+                    format!("Espera entre páginas · {wait} s")
+                }
             } else {
                 "Próximo turno".into()
             };
@@ -1214,7 +1237,8 @@ impl Render for View {
                     remaining(
                         p.hits.len(),
                         p.pages,
-                        if current.is_some() { 0 } else { wait }
+                        if current.is_some() { 0 } else { wait },
+                        d.fast(now)
                     )
                 )
             } else {
@@ -2022,6 +2046,15 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("--compare-due") {
         if let Err(e) = competition::automatic(&dir()) {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--fast-hour") {
+        if let Err(e) = edit(&dir(), |d| {
+            d.set_fast(chrono::Local::now().timestamp(), true)
+        }) {
             eprintln!("{e}");
             std::process::exit(1)
         }

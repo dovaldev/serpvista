@@ -121,7 +121,31 @@ pub fn run() -> Result<()> {
             );
         }
     }
-    store::tick_mode(&root, true)?;
+    // A native port can carry several sequential jobs. Do not start a second
+    // browser task while the extension is still reading the preceding page.
+    loop {
+        let start = std::time::Instant::now();
+        let jitter = chrono::Local::now().timestamp_subsec_nanos() as u64 % 1001;
+        store::tick_mode(&root, true)?;
+        let state = store::load(&root)?;
+        let now = chrono::Local::now().timestamp();
+        if !state.fast(now)
+            || state.paused
+            || state.blocked.is_some()
+            || state.chrome_login_at > 0
+            || state.next_at > now + 6
+            || state.current.is_some()
+            || (state.progress.is_none() && state.priority.is_none() && state.due(now).is_none())
+        {
+            break;
+        }
+        let delay = std::time::Duration::from_millis(5000 + jitter);
+        std::thread::sleep(delay.saturating_sub(start.elapsed()));
+        let latest = store::load(&root)?;
+        if !latest.fast(chrono::Local::now().timestamp()) || latest.chrome_login_at > 0 {
+            break;
+        }
+    }
     let d = store::load(&root)?;
     send(
         json!({"type":"done","login":d.login_required,"blocked":d.blocked.is_some(),"paused":d.paused,"count":d.progress.as_ref().map(|p|p.hits.len())}),

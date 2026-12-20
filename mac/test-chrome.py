@@ -75,3 +75,22 @@ with tempfile.TemporaryDirectory() as home:
     assert len(data["history"][0]["hits"]) == 100
     assert data["history"][0]["hits"][99]["link"] == "https://target.example/"
     print("Chrome native host OK: install, sign-in, page four pause, resume, rank 100")
+
+    import time
+    data.update(fast_until=int(time.time())+60,next_at=0)
+    data['tracks'][0]['last']=0
+    state.write_text(json.dumps(data))
+    with subprocess.Popen([binary,origin],env=dict(os.environ,HOME=home),
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE) as proc:
+        send(proc,dict(action='tick'))
+        first=read(proc)
+        start=time.monotonic()
+        send(proc,dict(url=first['url'],status='ok',page=dict(hits=[dict(link='https://other.example/',title='Example')],next=10)))
+        second=read(proc)
+        seconds=time.monotonic()-start
+        assert 'start=10' in second['url'] and 4.9<=seconds<7,seconds
+        send(proc,dict(url=second['url'],status='verify'))
+        result=read(proc)
+        assert result['paused'] and result['blocked'] and result['count']==1
+        assert proc.wait(timeout=5)==0
+        print(f'Fast mode: {seconds:.2f}s between jobs, paused on verification')

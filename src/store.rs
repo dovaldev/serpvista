@@ -32,6 +32,8 @@ pub struct Data {
     pub history: Vec<Scan>,
     pub interval: u32,
     pub paused: bool,
+    #[serde(default)]
+    pub fast_until: i64,
     pub heartbeat: i64,
     #[serde(default)]
     pub current: Option<Query>,
@@ -156,6 +158,22 @@ pub struct Track {
     pub error: String,
 }
 impl Data {
+    pub fn fast(&self, now: i64) -> bool {
+        self.chrome && now < self.fast_until
+    }
+    pub fn set_fast(&mut self, now: i64, on: bool) {
+        self.fast_until = if on && self.chrome { now + 3600 } else { 0 };
+        if self.fast(now)
+            && !self.paused
+            && self.blocked.is_none()
+            && self.next_at == self.started + SPACING
+        {
+            self.next_at = self.started + 6;
+        } else if !self.fast(now) && self.started > 0 {
+            self.next_at = self.next_at.max(self.started + SPACING)
+        }
+    }
+
     pub fn replace_track(&mut self, old: &Query, new: Query) -> Result<()> {
         if old != &new && self.tracks.iter().any(|t| t.query == new) {
             return Err("Ya existe esa combinación".into());
@@ -371,7 +389,15 @@ pub fn tick_mode(root: &Path, chrome: bool) -> Result<()> {
         p.audit.engine = if chrome { "Chrome" } else { "WebKit" }.into();
         d.current = Some(p.query.clone());
         d.started = now;
-        d.next_at = now + SPACING;
+        if chrome {
+            d.chrome_seen = now;
+        }
+        d.next_at = now
+            + if chrome && now + 6 < d.fast_until {
+                5
+            } else {
+                SPACING
+            };
         Some((p.query.clone(), p.offset))
     })?
     else {
@@ -836,4 +862,24 @@ fn no_rank_delta_across_engines_or_hostname_fallback() {
     first[0].title.push_str(" · Solo dominio");
     d.record_audited(q.clone(), first, false, chrome.clone());
     assert!(d.record_audited(q, second, false, chrome).is_none());
+}
+
+#[test]
+fn fast_only_shortens_normal_waits() {
+    let mut d = Data {
+        chrome: true,
+        started: 100,
+        next_at: 190,
+        ..Data::default()
+    };
+    d.set_fast(102, true);
+    assert_eq!(d.next_at, 106);
+    assert!(!d.fast(3702));
+    d.set_fast(103, false);
+    assert_eq!(d.next_at, 190);
+    d.next_at = 400;
+    d.set_fast(103, true);
+    assert_eq!(d.next_at, 400);
+    d.chrome = false;
+    assert!(!d.fast(104));
 }

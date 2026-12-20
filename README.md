@@ -69,7 +69,9 @@ The reader follows available result pages, stopping on a match, 100 unique resul
 
 The dashboard and menu bar show the age of the latest saved automatic reading for each keyword, country and device. Older readings have minute precision. The queue number reflects the current schedule and can change when a search is prioritized. During a search, the global bar tracks unique results out of 100. Open the live reading to inspect links as each page arrives. The countdown gives the earliest next request. The estimate extrapolates the average page yield and scheduler delay, and a match, verification or end of pagination can change it.
 
-The monitor checks for work every 30 seconds. It starts at most one scheduled results page per check, with a minimum of 90 seconds between requests. It saves progress between pages and exits while idle. After an interruption longer than the one-hour scan window, it starts that search over to avoid combining stale pages.
+Chrome offers an optional one-hour fast session from the sidebar or `--fast-hour`. It reuses one native port for sequential requests with a 5–6 second target between starts. Slow pages can take longer. Verification pauses the session for manual intervention and error cooldowns still apply. The session expires even if the dashboard is closed. Use the same button to end it early.
+
+By default, the monitor checks for work every 30 seconds. It starts at most one scheduled results page per check, with a minimum of 90 seconds between requests. It saves progress between pages and exits while idle. After an interruption longer than the one-hour scan window, it starts that search over to avoid combining stale pages.
 
 The default 60-minute interval is the minimum time before a finished query becomes eligible again. It is not a deadline for the entire queue. Large queues can take many hours. The Mac must be awake and the user signed in.
 
