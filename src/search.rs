@@ -16,8 +16,16 @@ pub struct Hit {
     pub title: String,
     pub link: String,
 }
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct AuditTrail {
+    pub engine: String,
+    pub reason: String,
+    pub pages: Vec<(usize, usize, usize)>,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Scan {
+    #[serde(default)]
+    pub audit: AuditTrail,
     pub query: Query,
     pub time: String,
     #[serde(default)]
@@ -26,6 +34,19 @@ pub struct Scan {
     pub hits: Vec<Hit>,
 }
 impl Scan {
+    pub fn comparable(&self, other: &Self) -> bool {
+        self.query == other.query
+            && self.manual == other.manual
+            && self.audit.engine == other.audit.engine
+            && self
+                .hits
+                .iter()
+                .any(|h| h.title.ends_with(" · Solo dominio"))
+                == other
+                    .hits
+                    .iter()
+                    .any(|h| h.title.ends_with(" · Solo dominio"))
+    }
     pub fn rank(&self) -> Option<usize> {
         self.hits
             .iter()
@@ -224,6 +245,7 @@ mod tests {
     fn ordered_results() {
         let q = Query::new(["example.org", "test", "en-US", ""].map(String::from)).unwrap();
         let s = Scan {
+            audit: Default::default(),
             query: q,
             hits: pasted("https://a.org\nhttps://sub.example.org/").unwrap(),
             time: String::new(),

@@ -51,6 +51,8 @@ pub struct Data {
 pub const SPACING: i64 = 90;
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Progress {
+    #[serde(default)]
+    pub audit: AuditTrail,
     pub query: Query,
     pub hits: Vec<Hit>,
     pub offset: usize,
@@ -80,6 +82,7 @@ impl Progress {
     pub fn new(query: Query, since: i64, once: bool) -> Self {
         Self {
             query,
+            audit: Default::default(),
             hits: vec![],
             offset: 0,
             pages: 0,
@@ -91,6 +94,7 @@ impl Progress {
     pub fn append(&mut self, page: Page) -> bool {
         self.retries = 0;
         let before = self.hits.len();
+        let raw = page.hits.len();
         for hit in page.hits {
             let key = result_key(&hit.link);
             let duplicate = self.hits.iter().any(|old| {
@@ -106,14 +110,26 @@ impl Progress {
             }
         }
         self.pages += 1;
-        if self.hits.len() == before
-            || self.hits.len() >= 100
-            || self.pages >= 20
-            || self
-                .hits
-                .iter()
-                .any(|h| matches(&h.link, &self.query.domain))
+        self.audit
+            .pages
+            .push((self.offset, raw, self.hits.len() - before));
+        let stop = if self
+            .hits
+            .iter()
+            .any(|h| matches(&h.link, &self.query.domain))
         {
+            "Dominio encontrado"
+        } else if self.hits.len() >= 100 {
+            "100 leídos"
+        } else if self.hits.len() == before {
+            "Página repetida"
+        } else if self.pages >= 20 {
+            "Límite de páginas"
+        } else {
+            ""
+        };
+        self.audit.reason = stop.into();
+        if !stop.is_empty() {
             return true;
         }
         if let Some(next) = page
@@ -123,6 +139,12 @@ impl Progress {
             self.offset = next;
             false
         } else {
+            self.audit.reason = if page.next.is_some() {
+                "Paginación inválida"
+            } else {
+                "Sin página siguiente"
+            }
+            .into();
             true
         }
     }
@@ -209,8 +231,18 @@ impl Data {
             .map(|t| t.query.clone())
     }
     pub fn record(&mut self, q: Query, hits: Vec<Hit>, manual: bool) -> Option<String> {
+        self.record_audited(q, hits, manual, Default::default())
+    }
+    fn record_audited(
+        &mut self,
+        q: Query,
+        hits: Vec<Hit>,
+        manual: bool,
+        audit: AuditTrail,
+    ) -> Option<String> {
         let measured = Local::now();
         let scan = Scan {
+            audit,
             measured_at: measured.timestamp(),
             manual,
             query: q.clone(),
@@ -218,7 +250,7 @@ impl Data {
             hits,
         };
         let message = self.scans(&q).find(|s| s.manual == manual).and_then(|old| {
-            if old.rank() == scan.rank() {
+            if !old.comparable(&scan) || old.rank() == scan.rank() {
                 return None;
             }
             // A shorter page cannot establish loss of a previously visible position.
@@ -336,6 +368,7 @@ pub fn tick_mode(root: &Path, chrome: bool) -> Result<()> {
         if now - p.since > 3600 {
             *p = Progress::new(p.query.clone(), now, p.once);
         }
+        p.audit.engine = if chrome { "Chrome" } else { "WebKit" }.into();
         d.current = Some(p.query.clone());
         d.started = now;
         d.next_at = now + SPACING;
@@ -372,7 +405,7 @@ pub fn tick_mode(root: &Path, chrome: bool) -> Result<()> {
                     return None;
                 }
                 let p = d.progress.take()?;
-                d.record(q, p.hits, false)
+                d.record_audited(q, p.hits, false, p.audit)
             }
             Err(e) => {
                 let blocked = e == VERIFY || e == LOGIN;
@@ -388,7 +421,9 @@ pub fn tick_mode(root: &Path, chrome: bool) -> Result<()> {
                 } else {
                     let p = d.progress.take()?;
                     if !p.hits.is_empty() {
-                        d.record(q.clone(), p.hits, false);
+                        let mut audit = p.audit;
+                        audit.reason = "Lectura interrumpida".into();
+                        d.record_audited(q.clone(), p.hits, false, audit);
                     }
                 }
                 if let Some(t) = d.tracks.iter_mut().find(|t| t.query == q) {
@@ -399,6 +434,11 @@ pub fn tick_mode(root: &Path, chrome: bool) -> Result<()> {
             }
         }
     })?;
+    if root.join("report-domain.txt").exists()
+        && let Err(e) = report(root)
+    {
+        eprintln!("Report: {e}")
+    }
     if let Some(msg) = msg {
         notify(&msg)
     }
@@ -642,4 +682,158 @@ mod tests {
         fs::write(p.join("monitor.json"), "oops").unwrap();
         assert!(edit(p, |_| ()).is_err());
     }
+}
+pub fn report(root: &Path) -> Result<()> {
+    let domain = fs::read_to_string(root.join("report-domain.txt")).map_err(err)?;
+    let d = load(root)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(root).map_err(err)?;
+    tmp.write_all(&[0xef, 0xbb, 0xbf]).map_err(err)?;
+    let mut w = csv::Writer::from_writer(&mut tmp);
+    w.write_record([
+        "Consulta",
+        "Mercado",
+        "Dispositivo",
+        "Ciudad",
+        "Estado actual",
+        "Leídos en curso",
+        "Última lectura",
+        "Posición observada",
+        "URL observada",
+        "Leídos guardados",
+        "Resultado guardado",
+        "Motor",
+        "Solo dominio",
+        "Páginas registradas (inicio:extraídos:nuevos)",
+        "Último error",
+    ])
+    .map_err(err)?;
+    for t in d.tracks.iter().filter(|t| t.query.domain == domain.trim()) {
+        let q = &t.query;
+        let s = d.scans(q).find(|s| !s.manual);
+        let live = d.progress.as_ref().filter(|p| p.query == *q);
+        let rank = s.and_then(Scan::rank);
+        let hit = s.and_then(|s| rank.and_then(|i| s.hits.get(i - 1)));
+        let state = if live.is_some() {
+            if d.paused { "Pausa" } else { "En curso" }
+        } else if !t.error.is_empty() {
+            "Revisar"
+        } else if t.last == 0 {
+            "En cola"
+        } else {
+            "Registrada"
+        };
+        let label = match s {
+            Some(s) if !s.audit.reason.is_empty() => s.audit.reason.as_str(),
+            Some(_) if rank.is_some() => "Dominio encontrado",
+            Some(s) if s.hits.len() == 100 => "100 leídos",
+            Some(_) => "Parcial",
+            None => "Sin lectura",
+        };
+        let row = [
+            q.term.clone(),
+            q.market.clone(),
+            q.device().into(),
+            q.city.clone(),
+            state.into(),
+            live.map(|p| p.hits.len().to_string()).unwrap_or_default(),
+            s.map(|s| s.time.clone()).unwrap_or_default(),
+            rank.map(|n| n.to_string()).unwrap_or_default(),
+            hit.filter(|h| !h.title.ends_with(" · Solo dominio"))
+                .map(|h| h.link.clone())
+                .unwrap_or_default(),
+            s.map(|s| s.hits.len().to_string()).unwrap_or_default(),
+            label.into(),
+            s.map(|s| s.audit.engine.clone()).unwrap_or_default(),
+            s.map(|s| {
+                s.hits
+                    .iter()
+                    .filter(|h| h.title.ends_with(" · Solo dominio"))
+                    .count()
+                    .to_string()
+            })
+            .unwrap_or_default(),
+            s.map(|s| {
+                s.audit
+                    .pages
+                    .iter()
+                    .map(|(a, b, c)| format!("{a}:{b}:{c}"))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            })
+            .unwrap_or_default(),
+            t.error.clone(),
+        ];
+        w.write_record(row.map(|v| {
+            if v.trim_start().starts_with(['=', '+', '-', '@']) {
+                format!("'{v}")
+            } else {
+                v
+            }
+        }))
+        .map_err(err)?;
+    }
+    w.flush().map_err(err)?;
+    drop(w);
+    tmp.persist(root.join("rank-report.csv")).map_err(err)?;
+    Ok(())
+}
+#[test]
+fn report_separates_partial_active_and_manual() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("report-domain.txt"), "example.org").unwrap();
+    edit(root, |d| {
+        let q = Query::new(["example.org", "=test", "en-US", ""].map(String::from)).unwrap();
+        d.tracks.push(Track {
+            query: q.clone(),
+            last: 0,
+            error: String::new(),
+        });
+        d.record(q.clone(), pasted("https://a.org").unwrap(), false);
+        d.record(q.clone(), pasted("https://example.org").unwrap(), true);
+        let mut p = Progress::new(q, 1, false);
+        assert!(!p.append(Page {
+            hits: pasted("https://b.org").unwrap(),
+            next: Some(10)
+        }));
+        assert!(p.append(Page {
+            hits: pasted("https://b.org").unwrap(),
+            next: Some(20)
+        }));
+        assert_eq!(p.audit.pages, vec![(0, 1, 1), (10, 1, 0)]);
+        assert_eq!(p.audit.reason, "Página repetida");
+        d.progress = Some(p);
+    })
+    .unwrap();
+    report(root).unwrap();
+    let mut reader = csv::Reader::from_path(root.join("rank-report.csv")).unwrap();
+    let row = reader.records().next().unwrap().unwrap();
+    assert_eq!(&row[0], "'=test");
+    assert_eq!(&row[4], "En curso");
+    assert_eq!(&row[7], "");
+    assert_eq!(&row[10], "Parcial");
+}
+
+#[test]
+fn no_rank_delta_across_engines_or_hostname_fallback() {
+    let mut d = Data::default();
+    let q = Query::new(["example.org", "test", "en-US", ""].map(String::from)).unwrap();
+    let chrome = AuditTrail {
+        engine: "Chrome".into(),
+        ..Default::default()
+    };
+    let mut first = pasted("https://example.org").unwrap();
+    let second = pasted("https://b.org\nhttps://example.org").unwrap();
+    d.record(q.clone(), first.clone(), false);
+    assert!(
+        d.record_audited(q.clone(), second.clone(), false, chrome.clone())
+            .is_none()
+    );
+    assert!(
+        d.record_audited(q.clone(), first.clone(), false, chrome.clone())
+            .is_some()
+    );
+    first[0].title.push_str(" · Solo dominio");
+    d.record_audited(q.clone(), first, false, chrome.clone());
+    assert!(d.record_audited(q, second, false, chrome).is_none());
 }

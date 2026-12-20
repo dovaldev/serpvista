@@ -61,6 +61,8 @@ To check local Keychain operations without provider traffic, run `dist/SerpVista
 - `>100` means 100 unique results were read without a match.
 - A smaller count without a match is partial. For example, 8 of 100 means only eight results were observed. It does not establish a rank of 9 or a position outside the top 100.
 
+For a private rolling report, put one tracked hostname in `~/Library/Application Support/SerpVista/report-domain.txt`. The monitor atomically replaces `rank-report.csv` in the same folder after page attempts. Run the binary with `--report` for an immediate snapshot. Remove the configuration file to disable updates. The report separates live depth from saved automatic results. A blank rank is unknown unless the saved depth reached 100. Page evidence uses requested offset, extracted links and newly counted links. Older scans have no page breakdown. The engine is recorded for new scans. Rank changes are suppressed when engines differ or only one reading contains hostname-only results.
+
 The reader follows available result pages, stopping on a match, 100 unique results, no new results, missing navigation, or a 20-page safety limit. Page offsets do not count as results. The overview bars show the fraction of 100 results read. The reader ignores URL fragments and common campaign parameters when checking for duplicates. When a redirect hides its destination, the reader uses the displayed domain and title. Those links open the site's homepage. Google layouts, ads, search features, duplicate links, and changes between pages can affect the count. Results are observations from this Mac, not an official or guaranteed ranking.
 
 ## Scheduling and verification

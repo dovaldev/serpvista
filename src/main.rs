@@ -150,6 +150,7 @@ fn reading(d: &Data, q: &Query) -> Option<Scan> {
         .as_ref()
         .filter(|p| &p.query == q)
         .map(|p| Scan {
+            audit: p.audit.clone(),
             query: q.clone(),
             hits: p.hits.clone(),
             manual: false,
@@ -1337,7 +1338,9 @@ impl Render for View {
                     count += 1;
                     let mut scans = d.scans(q).filter(|s| !s.manual);
                     let latest = scans.next();
-                    let prior = scans.next();
+                    let prior = scans
+                        .next()
+                        .filter(|old| latest.is_some_and(|s| s.comparable(old)));
                     if latest.is_some() {
                         measured += 1
                     }
@@ -1599,7 +1602,9 @@ impl Render for View {
                         let q = t.query.clone();
                         let mut scans = d.scans(&t.query).filter(|s| !s.manual);
                         let last = scans.next();
-                        let prior = scans.next();
+                        let prior = scans
+                            .next()
+                            .filter(|old| last.is_some_and(|s| s.comparable(old)));
                         let depth = progress
                             .filter(|p| p.query == q)
                             .map(|p| p.hits.len())
@@ -1709,6 +1714,29 @@ impl Render for View {
                                 s.time
                             ))),
                     );
+                    let opaque = s
+                        .hits
+                        .iter()
+                        .filter(|h| h.title.ends_with(" · Solo dominio"))
+                        .count();
+                    content = content.child(muted(format!(
+                        "{} · {} · {} solo dominio · Orden de enlaces orgánicos leídos, IP local",
+                        if s.audit.engine.is_empty() {
+                            "Sesión anterior"
+                        } else {
+                            &s.audit.engine
+                        },
+                        if s.manual {
+                            "Manual"
+                        } else if s.time == "En curso" {
+                            "En curso"
+                        } else if s.audit.reason.is_empty() {
+                            "Sin desglose"
+                        } else {
+                            &s.audit.reason
+                        },
+                        opaque
+                    )));
                     for (i, h) in s.hits.iter().enumerate() {
                         let link = h.link.clone();
                         list = list.child(
@@ -1994,6 +2022,13 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("--compare-due") {
         if let Err(e) = competition::automatic(&dir()) {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+        return;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--report") {
+        if let Err(e) = store::report(&dir()) {
             eprintln!("{e}");
             std::process::exit(1)
         }
