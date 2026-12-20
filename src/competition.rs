@@ -304,16 +304,17 @@ pub fn build(q: Query, hits: Vec<Hit>, manual: bool) -> Result<Report> {
                             *gaps.entry(w.clone()).or_insert(0) += 1;
                         }
                         if !absent.is_empty() {
-                            rows.push(format!("Solo en esta comparación · {}", absent.join(", ")))
+                            rows.push(format!(
+                                "Términos ausentes en tu muestra · {}",
+                                absent.join(", ")
+                            ))
                         }
                     }
                 }
             }
         }
     }
-    let mut actions = vec![format!(
-        "Prioridades · {ok} competidores con contenido legible"
-    )];
+    let mut actions = vec![format!("Prioridades · Páginas rivales leídas {ok}")];
     if let Some(known) = base.filter(|_| ok > 0) {
         let missing = words(&q.term)
             .into_iter()

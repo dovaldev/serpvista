@@ -711,6 +711,21 @@ impl Render for View {
                 },
             )));
         }
+        if self.tab == 6 {
+            header = header.child(
+                button("reports", "Mis informes", false).on_click(cx.listener(|v, _, _, cx| {
+                    let folder = dir().join("Informes");
+                    if folder.is_dir() {
+                        if let Ok(url) = url::Url::from_directory_path(folder) {
+                            cx.open_url(url.as_str())
+                        }
+                    } else {
+                        v.status = "Genera tu primer informe para abrir la carpeta.".into();
+                        cx.notify()
+                    }
+                })),
+            );
+        }
         header = header.child(
             button("export", "Exportar CSV", false).on_click(cx.listener(|v, _, _, cx| {
                 let mut data = v.data.clone();
@@ -930,7 +945,9 @@ impl Render for View {
                     row()
                         .child(state.child(caption))
                         .child(muted(detail).flex_1().truncate())
-                        .child(muted(format!("{done}/{total} válidas · {errors} errores"))),
+                        .child(muted(format!(
+                            "{done}/{total} recientes · Errores {errors}"
+                        ))),
                 )
                 .child(
                     div()
