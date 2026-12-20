@@ -8,6 +8,7 @@ final class Browser: NSObject, WKNavigationDelegate, NSWindowDelegate {
     var web: WKWebView!
     var window: NSWindow!
     var generation = 0
+    var verifiedResults = false
 
     func run() {
         guard CommandLine.arguments.count > 1, let url = URL(string: CommandLine.arguments[1]), url.scheme == "https",
@@ -35,7 +36,7 @@ final class Browser: NSObject, WKNavigationDelegate, NSWindowDelegate {
         web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
         NSApp.run()
     }
-    func windowWillClose(_ notification: Notification) { exit(0) }
+    func windowWillClose(_ notification: Notification) { exit(verifiedResults ? 10 : 0) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         if !interactive && (error as NSError).code != NSURLErrorCancelled { exit(3) }
     }
@@ -46,7 +47,7 @@ final class Browser: NSObject, WKNavigationDelegate, NSWindowDelegate {
             let consent = page?.host?.hasPrefix("consent.") == true
             let status = verification ? "Verificación" : (consent ? "Consentimiento" : "Google")
             window.title = "SerpVista · " + status + " · Cierra esta ventana al terminar"
-            return
+            verifiedResults = false
         }
         generation += 1
         let current = generation
@@ -90,9 +91,31 @@ final class Browser: NSObject, WKNavigationDelegate, NSWindowDelegate {
                   hits.push({link:u.href,title:label});
                 }
               }
-              return JSON.stringify(hits.slice(0,30));
+              const offset = Number(new URL(location.href).searchParams.get('start') || 0);
+              let next = null;
+              for (const a of document.links) {
+                const u = new URL(a.href, location.href);
+                const n = Number(u.searchParams.get('start'));
+                if (u.origin===location.origin && u.pathname==='/search' &&
+                    u.searchParams.get('q')===new URL(location.href).searchParams.get('q') &&
+                    Number.isInteger(n) && n>offset && n<=offset+10 && (!next || n<next)) next=n;
+              }
+              // Mobile may expose a "more results" button instead of an anchor.
+              if (!next && Array.from(document.querySelectorAll('button,[role=button]')).some(b=>
+                  b.getClientRects().length && /^(more (search )?results|más resultados( de búsqueda)?|plus de résultats)$/i.test((b.innerText||b.getAttribute('aria-label')||'').trim()))) next=offset+10;
+              return JSON.stringify({hits:hits.slice(0,30),next});
+
             })()
             """#) { value, _ in
+                if self.interactive {
+                    guard current == self.generation, let text=value as? String,
+                          let bytes=text.data(using:.utf8),
+                          let obj=try? JSONSerialization.jsonObject(with:bytes) as? [String:Any],
+                          let hits=obj["hits"] as? [[String:String]], !hits.isEmpty else{return}
+                    self.verifiedResults=true
+                    self.window.title = "SerpVista · Resultados disponibles · Cierra para volver"
+                    return
+                }
                 guard let text = value as? String else { exit(3) }
                 if text == "verify" { exit(4) }
                 if text == "unknown" { exit(5) }

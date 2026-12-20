@@ -11,7 +11,7 @@ pub struct Query {
 
     pub mobile: bool,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Hit {
     pub title: String,
     pub link: String,
@@ -31,9 +31,13 @@ impl Scan {
             .map(|n| n + 1)
     }
     pub fn label(&self) -> String {
-        self.rank()
-            .map(|n| format!("#{n}"))
-            .unwrap_or_else(|| format!(">{}", self.hits.len()))
+        self.rank().map(|n| format!("#{n}")).unwrap_or_else(|| {
+            if self.hits.len() >= 100 {
+                ">100".into()
+            } else {
+                format!("{} leídos", self.hits.len())
+            }
+        })
     }
 }
 pub fn host(s: &str) -> Option<String> {
@@ -185,39 +189,57 @@ mod tests {
 }
 
 pub const VERIFY: &str = "Verificación de Google. Abre la sesión y reanuda el monitor.";
-fn browser(q: &Query) -> Result<Command, String> {
+fn browser(q: &Query, offset: usize) -> Result<Command, String> {
     let mut cmd = Command::new(
         std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name("../Helpers/SerpVista Google.app/Contents/MacOS/Browser"),
     );
-    cmd.arg(q.url(false).as_str());
+    let mut url = q.url(false);
+    if offset > 0 {
+        url.query_pairs_mut()
+            .append_pair("start", &offset.to_string());
+    }
+    cmd.arg(url.as_str());
     if q.mobile {
         cmd.arg("--mobile");
     }
     Ok(cmd)
 }
-pub fn show(q: &Query) -> Result<(), String> {
-    let mut child = browser(q)?
+pub fn show(q: &Query, verification: bool) -> Result<(), String> {
+    let mut child = browser(q, 0)?
         .arg("--show")
         .spawn()
         .map_err(|e| e.to_string())?;
+    let q = q.clone();
     std::thread::spawn(move || {
-        let _ = child.wait();
+        let status = child.wait();
+        if verification && status.is_ok_and(|s| s.code() == Some(10)) {
+            let _ = crate::store::edit(&crate::store::dir(), |d| {
+                if d.paused && d.blocked.as_ref() == Some(&q) {
+                    d.resume();
+                }
+            });
+        }
     });
     Ok(())
 }
-pub fn search(q: &Query) -> Result<Vec<Hit>, String> {
-    let r = timed_output(&mut browser(q)?, std::time::Duration::from_secs(32))?;
+#[derive(Deserialize, Debug)]
+pub struct Page {
+    pub hits: Vec<Hit>,
+    pub next: Option<usize>,
+}
+pub fn search(q: &Query, offset: usize) -> Result<Page, String> {
+    let r = timed_output(&mut browser(q, offset)?, std::time::Duration::from_secs(32))?;
     match r.status.code() {
         Some(4) => Err(VERIFY.into()),
         Some(0) => {
-            let hits: Vec<Hit> =
+            let page: Page =
                 serde_json::from_slice(&r.stdout).map_err(|_| "Respuesta no reconocida")?;
-            if hits.is_empty() || hits.iter().any(|h| host(&h.link).is_none()) {
+            if page.hits.is_empty() || page.hits.iter().any(|h| host(&h.link).is_none()) {
                 Err("Sin resultados legibles. Abre la sesión para revisar.".into())
             } else {
-                Ok(hits)
+                Ok(page)
             }
         }
         _ => Err("Google no respondió o cambió de página".into()),

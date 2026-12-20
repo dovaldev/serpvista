@@ -21,6 +21,72 @@ pub struct Data {
     pub started: i64,
     #[serde(default)]
     pub batch: usize,
+    #[serde(default)]
+    pub progress: Option<Progress>,
+    #[serde(default)]
+    pub priority: Option<Query>,
+    #[serde(default)]
+    pub next_at: i64,
+    #[serde(default)]
+    pub blocked: Option<Query>,
+}
+pub const SPACING: i64 = 90;
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Progress {
+    pub query: Query,
+    pub hits: Vec<Hit>,
+    pub offset: usize,
+    pub pages: usize,
+    pub since: i64,
+    pub once: bool,
+}
+impl Progress {
+    pub fn new(query: Query, since: i64, once: bool) -> Self {
+        Self {
+            query,
+            hits: vec![],
+            offset: 0,
+            pages: 0,
+            since,
+            once,
+        }
+    }
+    pub fn append(&mut self, page: Page) -> bool {
+        let before = self.hits.len();
+        for hit in page.hits {
+            let duplicate = self.hits.iter().any(|old| {
+                old.link == hit.link
+                    && (old.title == hit.title || !hit.title.ends_with(" · Solo dominio"))
+            });
+            if duplicate {
+                continue;
+            }
+            self.hits.push(hit);
+            if self.hits.len() == 100 {
+                break;
+            }
+        }
+        self.pages += 1;
+        if self.hits.len() == before
+            || self.hits.len() >= 100
+            || self.pages >= 20
+            || self
+                .hits
+                .iter()
+                .any(|h| matches(&h.link, &self.query.domain))
+        {
+            return true;
+        }
+        if let Some(next) = page
+            .next
+            .filter(|n| *n > self.offset && *n <= self.offset + 10)
+        {
+            self.offset = next;
+            false
+        } else {
+            true
+        }
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Track {
@@ -29,6 +95,16 @@ pub struct Track {
     pub error: String,
 }
 impl Data {
+    pub fn resume(&mut self) {
+        self.paused = false;
+        self.blocked = None;
+        for t in &mut self.tracks {
+            if t.error == VERIFY {
+                t.last = 0;
+                t.error.clear()
+            }
+        }
+    }
     pub fn minutes(&self) -> u32 {
         if self.interval == 0 {
             60
@@ -51,6 +127,7 @@ impl Data {
                 t.last == 0
                     || now - t.last >= i64::from(self.minutes()) * 60
                     || self.scanning(now) == Some(&t.query)
+                    || self.progress.as_ref().is_some_and(|p| p.query == t.query)
             })
             .count()
     }
@@ -149,57 +226,96 @@ pub fn tick(root: &Path) -> Result<()> {
         Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
         Err(e) => return Err(err(e)),
     }
-    edit(root, |d| {
+    let state = load(root)?;
+    if state.paused
+        || now < state.next_at
+        || (state.progress.is_none() && state.priority.is_none() && state.due(now).is_none())
+    {
+        if now - state.heartbeat >= 300 || state.current.is_some() {
+            edit(root, |d| {
+                d.current = None;
+                d.heartbeat = now;
+            })?
+        }
+        return Ok(());
+    }
+    let Some((q, offset)) = edit(root, |d| {
         d.heartbeat = now;
         d.current = None;
-        d.batch = 0;
-    })?;
-    for i in 0..8 {
-        if i > 0 {
-            std::thread::sleep(std::time::Duration::from_secs(5));
+        if d.paused || now < d.next_at {
+            return None;
         }
-        let now = Local::now().timestamp();
-        if load(root)?.due(now).is_none() {
-            break;
+        if d.progress
+            .as_ref()
+            .is_some_and(|p| !p.once && !d.tracks.iter().any(|t| t.query == p.query))
+        {
+            d.progress = None
         }
-        let Some(q) = edit(root, |d| {
-            let q = d.due(now)?;
-            d.tracks.iter_mut().find(|t| t.query == q)?.last = now;
-            d.current = Some(q.clone());
-            d.started = now;
-            d.batch = i + 1;
-            Some(q)
-        })?
-        else {
-            break;
-        };
-        let result = search(&q);
-        let failed = result.is_err();
-        let blocked = result.as_ref().is_err_and(|e| e == VERIFY);
-        let message = edit(root, |d| {
-            d.current = None;
-            if blocked {
-                d.paused = true;
-            }
-            let t = d.tracks.iter_mut().find(|t| t.query == q)?;
-            match result {
-                Ok(hits) => {
+        if d.progress.is_none() {
+            let q = d.priority.take().or_else(|| d.due(now))?;
+            let once = !d.tracks.iter().any(|t| t.query == q);
+            d.progress = Some(Progress::new(q, now, once));
+        }
+        let p = d.progress.as_mut()?;
+        if now - p.since > 3600 {
+            *p = Progress::new(p.query.clone(), now, p.once);
+        }
+        d.current = Some(p.query.clone());
+        d.started = now;
+        d.next_at = now + SPACING;
+        Some((p.query.clone(), p.offset))
+    })?
+    else {
+        return Ok(());
+    };
+    let result = search(&q, offset);
+    let msg = edit(root, |d| {
+        d.current = None;
+        let p = d.progress.as_mut()?;
+        if p.query != q || p.offset != offset {
+            return None;
+        }
+        if !p.once && !d.tracks.iter().any(|t| t.query == q) {
+            d.progress = None;
+            return None;
+        }
+        match result {
+            Ok(page) => {
+                let finished = p.append(page);
+                if let Some(t) = d.tracks.iter_mut().find(|t| t.query == q) {
                     t.error.clear();
-                    d.record(q, hits, false)
+                    if finished {
+                        t.last = Local::now().timestamp();
+                    }
                 }
-                Err(e) => {
-                    let first = t.error.is_empty() || blocked;
-                    t.error = e;
-                    first.then(|| format!("{} · {}", q.domain, t.error))
+                if !finished {
+                    return None;
                 }
+                let p = d.progress.take()?;
+                d.record(q, p.hits, false)
             }
-        })?;
-        if let Some(msg) = message {
-            notify(&msg)
+            Err(e) => {
+                let blocked = e == VERIFY;
+                if blocked {
+                    d.paused = true;
+                    d.blocked = Some(q.clone());
+                    d.next_at = now + 300;
+                } else {
+                    let p = d.progress.take()?;
+                    if !p.hits.is_empty() {
+                        d.record(q.clone(), p.hits, false);
+                    }
+                }
+                if let Some(t) = d.tracks.iter_mut().find(|t| t.query == q) {
+                    t.last = now;
+                    t.error = e.clone();
+                }
+                Some(format!("{} · {}", q.domain, e))
+            }
         }
-        if failed || load(root)?.due(Local::now().timestamp()).is_none() {
-            break;
-        }
+    })?;
+    if let Some(msg) = msg {
+        notify(&msg)
     }
     Ok(())
 }
@@ -300,6 +416,109 @@ mod tests {
                 change
             )
         }
+    }
+    #[test]
+    fn hundred_and_duplicates() {
+        let hit = |n| Hit {
+            title: format!("Item {n}"),
+            link: format!("https://other.org/{n}"),
+        };
+        let mut p = Progress::new(sample(), 10, false);
+        for i in 0..10 {
+            let mut hits = (i * 10..i * 10 + 10).map(hit).collect::<Vec<_>>();
+            if i > 0 {
+                hits.insert(0, hit(i * 10 - 1));
+            }
+            assert_eq!(
+                p.append(Page {
+                    hits,
+                    next: Some((i + 1) * 10)
+                }),
+                i == 9
+            );
+        }
+        assert_eq!(p.hits.len(), 100);
+        let mut d = Data::default();
+        d.record(sample(), p.hits.clone(), false);
+        assert_eq!(d.history[0].label(), ">100");
+        p.hits[99].link = "https://example.org/".into();
+        d.record(sample(), p.hits, false);
+        assert_eq!(d.history[1].rank(), Some(100));
+    }
+    #[test]
+    fn partial_resume() {
+        let mut p = Progress::new(sample(), 1, false);
+        assert!(!p.append(Page {
+            hits: pasted("https://a.org\nhttps://b.org").unwrap(),
+            next: Some(10)
+        }));
+        let mut p: Progress = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+        assert_eq!(p.offset, 10);
+        assert!(p.append(Page {
+            hits: pasted("https://b.org\nhttps://example.org").unwrap(),
+            next: Some(20)
+        }));
+        let mut d = Data::default();
+        d.record(sample(), p.hits, false);
+        assert_eq!(d.history[0].rank(), Some(3));
+        let mut p = Progress::new(sample(), 1, false);
+        assert!(p.append(Page {
+            hits: pasted("https://a.org").unwrap(),
+            next: None
+        }));
+        d.record(sample(), p.hits, false);
+        assert_eq!(d.history[1].label(), "1 leídos");
+    }
+    #[test]
+    fn resume_preserves_cooldown_and_checkpoint() {
+        let mut d = Data::default();
+        let q = sample();
+        d.paused = true;
+        d.blocked = Some(q.clone());
+        d.next_at = 400;
+        d.tracks.push(Track {
+            query: q.clone(),
+            error: VERIFY.into(),
+            last: 100,
+        });
+        let mut p = Progress::new(q, 100, false);
+        assert!(!p.append(Page {
+            hits: pasted("https://a.org").unwrap(),
+            next: Some(10)
+        }));
+        d.progress = Some(p);
+        d.resume();
+        assert!(!d.paused && d.blocked.is_none());
+        assert_eq!(d.next_at, 400);
+        assert_eq!(d.progress.as_ref().unwrap().offset, 10);
+        assert!(d.tracks[0].error.is_empty());
+    }
+    #[test]
+    fn idle_tick_does_not_consume_a_page_or_a_priority() {
+        let root = tempfile::tempdir().unwrap();
+        edit(root.path(), |d| {
+            d.next_at = Local::now().timestamp() + SPACING;
+            d.priority = Some(sample());
+        })
+        .unwrap();
+        tick(root.path()).unwrap();
+        let d = load(root.path()).unwrap();
+        assert_eq!(d.priority, Some(sample()));
+        assert!(d.history.is_empty() && d.current.is_none());
+    }
+    #[test]
+    fn repeated_page_is_partial() {
+        let mut p = Progress::new(sample(), 1, false);
+        for n in 1..=2 {
+            assert_eq!(
+                p.append(Page {
+                    hits: pasted("https://a.org").unwrap(),
+                    next: Some(10 * n)
+                }),
+                n == 2
+            );
+        }
+        assert_eq!(p.hits.len(), 1);
     }
     #[test]
     fn protect() {

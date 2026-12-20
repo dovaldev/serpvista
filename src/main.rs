@@ -161,7 +161,7 @@ impl View {
                     format!("{added} nuevos seguimientos · EE. UU. y Canadá en escritorio y móvil");
                 self.tab = 4;
             }
-            1 => show(&q)?,
+            1 => show(&q, false)?,
             2 => {
                 let s = cx
                     .read_from_clipboard()
@@ -169,45 +169,41 @@ impl View {
                     .unwrap_or_default();
                 self.save(q, pasted(&s)?, true);
             }
+            3 => {
+                if self.data.paused {
+                    return Err("Monitor en pausa. Reanuda antes de consultar.".into());
+                }
+                if self.data.progress.as_ref().is_some_and(|p| p.query == q) {
+                    return Err("Búsqueda en curso. El avance aparece arriba.".into());
+                }
+                if self.data.priority.is_some() {
+                    return Err("Ya hay una consulta prioritaria pendiente.".into());
+                }
+                edit(&dir(), |d| {
+                    d.priority = Some(q);
+                })?;
+                self.reload();
+                self.status =
+                    "Consulta prioritaria en cola. Se respetará el intervalo entre páginas.".into();
+            }
             _ => {
                 if self.busy {
                     return Err("Ya hay una consulta en curso".into());
                 }
                 self.busy = true;
-                self.status = "Consultando Google…".into();
+                self.status = "Consultando sugerencias…".into();
                 cx.spawn(async move |this, cx| {
-                    let (q, result) = cx
-                        .background_spawn(async move {
-                            let r = if id == 3 {
-                                search(&q).map(|h| (h, vec![]))
-                            } else {
-                                suggest(&q).map(|s| (vec![], s))
-                            };
-                            (q, r)
-                        })
-                        .await;
+                    let result = cx.background_spawn(async move { suggest(&q) }).await;
                     let _ = this.update(cx, |v, cx| {
                         v.busy = false;
                         v.status.clear();
                         match result {
-                            Ok((hits, _)) if id == 3 => v.save(q, hits, false),
-                            Ok((_, ideas)) => {
+                            Ok(ideas) => {
                                 v.ideas = ideas;
                                 v.tab = 3;
                             }
-                            Err(e) => {
-                                if e == VERIFY {
-                                    v.change(|d| {
-                                        d.paused = true;
-                                        if let Some(t) = d.tracks.iter_mut().find(|t| t.query == q)
-                                        {
-                                            t.error = VERIFY.into();
-                                        }
-                                    })
-                                }
-                                v.status = e
-                            }
-                        }
+                            Err(e) => v.status = e,
+                        };
                         cx.notify()
                     });
                 })
@@ -385,14 +381,10 @@ impl Render for View {
                 )
                 .on_click(cx.listener(|v, _, _, cx| {
                     v.change(|d| {
-                        d.paused = !d.paused;
-                        if !d.paused {
-                            for t in &mut d.tracks {
-                                if t.error == VERIFY {
-                                    t.last = 0;
-                                    t.error.clear()
-                                }
-                            }
+                        if d.paused {
+                            d.resume()
+                        } else {
+                            d.paused = true
                         }
                     });
                     v.status.clear();
@@ -435,7 +427,7 @@ impl Render for View {
             "+ Seguir",
             "Abrir sesión",
             "Pegar URLs",
-            "Buscar ahora",
+            "Priorizar",
             "Ideas",
         ]
         .into_iter()
@@ -519,9 +511,21 @@ impl Render for View {
             })
             .count();
         let ratio = done as f32 / total.max(1) as f32;
+        let progress = d.progress.as_ref();
+        let when = chrono::DateTime::from_timestamp(d.next_at.max(now), 0)
+            .map(|t| {
+                t.with_timezone(&chrono::Local)
+                    .format("%H:%M:%S")
+                    .to_string()
+            })
+            .unwrap_or_default();
         let (caption, detail) = if let Some(q) = current {
             (
-                format!("Buscando · {} s", now - d.started),
+                format!(
+                    "Página {} · {} s",
+                    progress.map_or(1, |p| p.pages + 1),
+                    now - d.started
+                ),
                 format!(
                     "{}  /  {}  /  {} · {}",
                     q.domain,
@@ -540,12 +544,27 @@ impl Render for View {
                 "Sin señal".into(),
                 "El agente de macOS no está respondiendo".into(),
             )
-        } else if pending > 0 {
+        } else if let Some(p) = progress {
+            (
+                format!("Página {} · {} / 100", p.pages + 1, p.hits.len()),
+                format!(
+                    "Desde {when} · {} · {} · {}",
+                    p.query.term,
+                    p.query.market,
+                    p.query.device()
+                ),
+            )
+        } else if pending > 0 || d.priority.is_some() {
             (
                 "En espera".into(),
                 format!(
-                    "{} pendientes · El monitor comprueba la cola cada 5 min",
-                    pending
+                    "{} pendientes · {} · Mínimo 90 s entre páginas",
+                    pending,
+                    if d.next_at > now {
+                        format!("Desde {when}")
+                    } else {
+                        "Próximo ciclo ≤ 30 s".into()
+                    }
                 ),
             )
         } else {
@@ -593,22 +612,26 @@ impl Render for View {
         if !self.status.is_empty() {
             content = content.child(div().text_color(rgb(0xffc288)).child(self.status.clone()));
         }
-        if let Some(t) = d.tracks.iter().find(|t| t.error == VERIFY) {
-            let q = t.query.clone();
+        if let Some(q) = d.blocked.clone().or_else(|| {
+            d.tracks
+                .iter()
+                .find(|t| t.error == VERIFY)
+                .map(|t| t.query.clone())
+        }) {
             content = content.child(
                 row()
                     .child(
                         button("verify", "Abrir verificación", true).on_click(cx.listener(
                             move |v, _, w, cx| {
                                 v.fill(&q, w, cx);
-                                if let Err(e) = show(&q) {
+                                if let Err(e) = show(&q, true) {
                                     v.status = e
                                 }
                                 cx.notify()
                             },
                         )),
                     )
-                    .child("Completa la verificación, cierra la ventana y pulsa Reanudar."),
+                    .child("Verifica y cierra al ver los resultados. El monitor se reanudará."),
             );
         }
         let mut list = col()
@@ -914,8 +937,10 @@ impl Render for View {
                         let mut scans = d.scans(&t.query).filter(|s| !s.manual);
                         let last = scans.next();
                         let prior = scans.next();
-                        let (text, color, bg) = if current == Some(&q) {
-                            ("Buscando…".into(), MINT, 0x193b38)
+                        let (text, color, bg) = if !d.paused
+                            && let Some(p) = progress.filter(|p| p.query == q)
+                        {
+                            (format!("{} / 100", p.hits.len()), MINT, 0x193b38)
                         } else if !t.error.is_empty() {
                             ("Revisar".into(), 0xffbe80, 0x423024)
                         } else if let Some(s) = last {
@@ -969,7 +994,7 @@ impl Render for View {
                 if groups.is_empty() {
                     list = list.child(muted("Añade tu primera palabra clave para empezar."))
                 }
-                list=list.child(muted("Pulsa una posición para ver los enlaces. >8 indica que el dominio no aparece entre los 8 resultados leídos.").mt_3());
+                list=list.child(muted("Pulsa para ver enlaces. «8 leídos» es parcial. «>100» indica ausencia entre 100 resultados únicos.").mt_3());
             }
             1 => {
                 if let Some(s) = &self.selected {
@@ -1011,7 +1036,7 @@ impl Render for View {
                     }
                 } else {
                     list = list.child(muted(
-                        "Pulsa Buscar ahora o copia una URL por línea en orden y pulsa Pegar URLs.",
+                        "Pulsa Priorizar o copia una URL por línea en orden y pulsa Pegar URLs.",
                     ));
                 }
             }

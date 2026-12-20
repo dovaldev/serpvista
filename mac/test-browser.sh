@@ -10,17 +10,21 @@ echo '<div id="search"><div id="tads"><a href="https://ads.example"><h3>Ad</h3><
 url=https://www.google.com/search
 for flag in --desktop --mobile; do
  result=$("$work/check" "$url" "$work/result.html" "$flag")
- test "$result" = '[{"link":"https://a.example/","title":"One"},{"link":"https://b.example/","title":"Two"}]'
+ test "$result" = '{"hits":[{"link":"https://a.example/","title":"One"},{"link":"https://b.example/","title":"Two"}],"next":null}'
  echo "$flag OK"
 done
 echo '<a href="/url?q=opaque"><div>First</div><div>www.example.org › paper</div></a><a href="/url?q=opaque2" hidden>Invisible</a>' > "$work/light.html"
 result=$("$work/check" "$url" "$work/light.html")
-test "$result" = '[{"link":"https://www.example.org/","title":"First · Solo dominio"}]'
+test "$result" = '{"hits":[{"link":"https://www.example.org/","title":"First · Solo dominio"}],"next":null}'
 echo "Lightweight page OK"
 echo '<a href="/goto?opaque">AI link</a><a href="/goto?opaque2"><div>Site</div><div>https://b.example</div><div>Title</div></a>' > "$work/phone.html"
 result=$("$work/check" "$url" "$work/phone.html" --mobile)
-test "$result" = '[{"link":"https://b.example/","title":"Title · Solo dominio"}]'
+test "$result" = '{"hits":[{"link":"https://b.example/","title":"Title · Solo dominio"}],"next":null}'
 echo "Mobile redirect OK"
+echo '<div id="search"><a href="https://a.example/"><h3>A</h3></a></div><a href="/search?q=test&amp;start=10">Next</a>' > "$work/next.html"
+result=$("$work/check" "$url?q=test" "$work/next.html")
+test "$result" = '{"hits":[{"link":"https://a.example/","title":"A"}],"next":10}'
+echo "Pagination OK"
 echo '<form id="captcha-form"></form>' > "$work/verify.html"
 code=0
 "$work/check" "$url" "$work/verify.html" || code=$?

@@ -20,7 +20,10 @@ struct Scan: Decodable {
         }.map { $0 + 1 }
     }
 }
+struct ProgressState:Decodable{let query:Query;let hits:[Hit];let pages:Int}
 struct Monitor: Decodable {
+    let progress:ProgressState?
+    let next_at:Int?
     let tracks: [Track]
     let history: [Scan]
     let heartbeat, interval: Int
@@ -62,13 +65,17 @@ struct Snapshot {
             let error = !t.error.isEmpty && current != q
             if error {errors+=1}
             if !error && t.last>0 && now-t.last<max(1,d.interval == 0 ? 60 : d.interval)*60 && current != q && scan != nil {count+=1}
-            let label = current == q ? "…" : error ? "!" : rank.map{"#\($0)"} ?? scan.map{">\($0.hits.count)"} ?? "—"
+            let label = current == q ? "…" : error ? "!" : rank.map{"#\($0)"} ?? scan.map{$0.hits.count>=100 ? ">100" : "\($0.hits.count)/100"} ?? "—"
             rows.append(ResultRow(query:q,label:label,top:(rank ?? 99)<=10,found:rank != nil,error:error))
         }
         active = current != nil
         if let q=current {
-            state="Buscando en Google"
+            state="Buscando en Google · Página \((d.progress?.pages ?? 0)+1)"
             detail="\(q.domain) · \(q.term) · \(q.market) · \(q.device)"
+        } else if let p=d.progress,!d.paused {
+            state="Página \(p.pages+1) · \(p.hits.count) / 100"
+            let time=Date(timeIntervalSince1970:Double(d.next_at ?? 0)).formatted(date:.omitted,time:.standard)
+            detail="Desde \(time) · \(p.query.term) · \(p.query.market) · \(p.query.device)"
         } else {
             state=d.paused ? "En pausa" : now-d.heartbeat>660 ? "Sin señal" : count+errors<total ? "Entre consultas" : "En espera"
             detail="\(max(0,total-count-errors)) pendientes  ·  \(errors) errores  ·  Última lectura \(last)"
@@ -103,7 +110,7 @@ struct Summary:View {
     var body: some View {
         let s=model.snapshot
         let rows=s.rows.filter{$0.query.domain==model.site}
-        let ranks=rows.filter{$0.label.hasPrefix("#") || $0.label.hasPrefix(">")}.count
+        let ranks=rows.filter{$0.found || $0.label.contains("100")}.count
         VStack(alignment:.leading,spacing:12){
             HStack{
                 Image(nsImage:NSWorkspace.shared.icon(forFile:Bundle.main.bundlePath)).resizable().frame(width:36,height:36)
@@ -138,13 +145,13 @@ struct Summary:View {
                             Spacer()
                             Text(item.query.market).font(.caption).foregroundStyle(.secondary)
                             Image(systemName:item.query.mobile ? "iphone":"desktopcomputer").frame(width:20).help(item.query.device)
-                            Text(item.label).bold().monospacedDigit().foregroundStyle(item.error ? Color.orange : item.found ? aqua : Color.secondary).frame(width:36,alignment:.trailing)
+                            Text(item.label).bold().monospacedDigit().foregroundStyle(item.error ? Color.orange : item.found ? aqua : Color.secondary).frame(width:58,alignment:.trailing)
                         }.padding(.vertical,7)
                         Divider()
                     }
                 }
             }.frame(height:190)
-            Text(">8 fuera de los 8 leídos   ·   — pendiente   ·   ! error").font(.caption).foregroundStyle(.secondary)
+            Text("8/100 parcial · >100 fuera   ·   — pendiente   ·   ! error").font(.caption).foregroundStyle(.secondary)
             Button(action:open){Label("Abrir SerpVista",systemImage:"arrow.up.right.square").frame(maxWidth:.infinity)}.controlSize(.large).buttonStyle(.borderedProminent).tint(Color.blue)
         }.padding(18).frame(width:390).background(LinearGradient(colors:[Color(red:0.08,green:0.16,blue:0.21),Color(red:0.07,green:0.08,blue:0.13)],startPoint:.topLeading,endPoint:.bottomTrailing)).preferredColorScheme(.dark)
     }

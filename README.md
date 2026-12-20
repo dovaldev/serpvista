@@ -1,55 +1,70 @@
 # SerpVista
 
-Monitor experimental de posiciones de Google para macOS. El panel nativo está escrito en Rust con [GPUI Kit](https://github.com/longbridge/gpui-kit), la biblioteca visual que también usa [midulive](https://github.com/midudev/midulive). Un proceso auxiliar en Swift usa WebKit de macOS. No requiere Chrome, cuentas de pago, Search Console ni un servidor propio.
+SerpVista is an experimental Google rank tracker for macOS. It runs locally, keeps search history on your Mac, and compares desktop and simulated mobile results across markets. The dashboard uses Rust and [GPUI Kit](https://github.com/longbridge/gpui-kit), inspired by the native stack in [midulive](https://github.com/midudev/midulive). Small Swift helpers provide WebKit and the macOS menu bar.
 
-## Instalación desde el código
+The app currently has a Spanish interface. It does not require Chrome, Search Console, a third-party rank tracking subscription, or a hosted backend.
 
-Requiere macOS 14 o superior. Probado en Apple Silicon. Necesitas Xcode con sus herramientas de línea de comandos y rustup. El archivo rust-toolchain fija la versión de Rust.
+## Build and install
+
+Tested on Apple Silicon. Use macOS 14 or later, Xcode with command line tools, and rustup. The repository pins Rust in `rust-toolchain`.
 
 ```sh
-cargo test --locked
+cargo test --release --locked
 ./mac/test-browser.sh
 ./mac/build.sh
 ./mac/install.sh
 ```
 
-El último paso instala la aplicación con firma local en `~/Applications/SerpVista.app` y registra dos agentes de usuario de launchd, uno para el monitor y otro para el menú. No usa sudo. Para abrir solo el panel, usa `open dist/SerpVista.app` después de compilar y omite la instalación.
+The tests use local fixtures. To try the dashboard without the background jobs, skip the install step and run `open dist/SerpVista.app`.
 
-## Resumen y dominios
+The installer places an ad hoc signed build in `~/Applications/SerpVista.app` and registers two per-user LaunchAgents. One checks the queue and the other provides the menu bar summary. Close the dashboard before upgrading. The installer backs up the previous application and agent definitions under the app's data directory. No administrator access is required.
 
-Selecciona una web en la barra lateral para ver solo sus palabras, historial y exportación. La cifra junto al dominio cuenta palabras distintas. **Resumen** compara las últimas mediciones automáticas de EE. UU. y Canadá en escritorio y móvil. Haz clic en una posición para abrir los enlaces leídos. Los otros mercados se consultan en **Seguimiento**.
+## Track a site
 
-Con **+ Palabra clave** se abre el formulario del dominio seleccionado. Usa **+ US y CA × 2** para crear las cuatro combinaciones con el idioma del campo seleccionado. Se omiten las combinaciones que ya existen.
+1. Open the tracking view. Enter a domain, a search term, and a language and country code such as `en-US`, `en-CA`, `fr-CA`, or `es-ES`. The optional city is appended to the query.
+2. Add one device and market, or use the four-way shortcut to add both desktop and mobile in the US and Canada. Existing combinations are skipped.
+3. Choose a domain in the sidebar. The overview compares the latest automatic readings for the US and Canada. Other markets are available in the tracking view. Click a rank to inspect the links behind it.
+4. Use the priority action to put a query next in line after the current search. This respects the same pacing as scheduled work. The queue indicator is global even when a domain is selected.
+5. The chart icon in the macOS menu bar opens a separate summary. Closing the dashboard leaves the menu and scheduled work available.
 
-La línea de actividad muestra la cola global, aunque el panel esté filtrado por dominio. El icono de gráfica de la barra superior abre un resumen independiente con selector de dominio. El menú sigue disponible al cerrar el panel y solo actualiza su vista mientras está desplegado.
+You can also request Google autocomplete suggestions or paste ordered URLs from the clipboard, one per line. Suggestions do not measure search volume. Manual readings are marked separately in the CSV export. Exports follow the selected domain.
 
-## Uso
+## How to read a rank
 
-1. Introduce un dominio y una palabra clave. Elige idioma y país con códigos como `en-US`, `en-CA`, `fr-CA` o `es-ES`. La ciudad opcional se añade al texto.
-2. Cambia entre escritorio y móvil. **Buscar ahora** realiza una consulta. **+ Seguir** la añade a la cola. Cada mercado y dispositivo tiene su propio historial.
-3. **Ver** muestra los enlaces detectados en el orden de la primera página. Una posición como `>8` indica que el dominio no aparece entre los ocho enlaces extraídos. Se incluyen subdominios. Cuando Google oculta la URL de destino, «Solo dominio» indica que se ha leído el dominio visible y el enlace abre su portada. Los diseños de Google pueden cambiar y la detección de anuncios, módulos y enlaces secundarios es aproximada.
-4. Si Google pide consentimiento o verificación, el monitor se pausa. Usa **Abrir verificación** o **Abrir sesión**, completa el paso personalmente, cierra la ventana y pulsa **Reanudar**. No se resuelven verificaciones automáticamente. También puedes copiar las URL en orden, una por línea, y pulsar **Pegar URLs**. El CSV distingue las mediciones manuales.
-5. **Ideas** consulta el autocompletado de Google. No mide volúmenes de búsqueda. **Exportar CSV** guarda las posiciones y muestra el archivo en Finder.
+- `#17` means the first matching hostname or subdomain was the 17th unique result identified by the reader.
+- `>100` means 100 unique results were read without a match.
+- A smaller count without a match is partial. For example, 8 of 100 means only eight results were observed. It does not establish a rank of 9 or a position outside the top 100.
 
-## Frecuencia y privacidad
+The reader follows available result pages, stopping on a match, 100 unique results, no new results, missing navigation, or a 20-page safety limit. Page offsets do not count as results. When a redirect hides its destination, the reader uses the displayed domain and title. Those links open the site's homepage. Google layouts, ads, search features, duplicate links, and changes between pages can affect the count. Results are observations from this Mac, not an official or guaranteed ranking.
 
-La frecuencia inicial es 60 minutos. El control de frecuencia recorre 120, 360, 15, 30 y 60 minutos. El agente comprueba la cola cada cinco minutos y sale cuando no hay trabajo. Procesa hasta ocho consultas por ciclo, una a la vez. Un error interrumpe el lote. El reposo del Mac, las verificaciones y una cola grande pueden retrasar las mediciones. Cerrar el panel mantiene la programación. Los avisos de cambio y error dependen de los permisos de notificación de macOS para el script del sistema.
+## Scheduling and verification
 
-El historial conserva las últimas 5000 mediciones en `~/Library/Application Support/SerpVista/monitor.json`. La vista de historial muestra las últimas 200. No publiques este archivo ni los CSV. WebKit conserva su propia sesión. Las búsquedas envían términos y preferencias a Google por Internet desde tu IP. El país es una preferencia, sin proxy ni GPS. Móvil simula el tamaño de pantalla y el agente de usuario de un iPhone.
+The monitor checks for work every 30 seconds. It starts at most one scheduled results page per check, with a minimum of 90 seconds between requests. It saves progress between pages and exits while idle. After an interruption longer than the one-hour scan window, it starts that search over to avoid combining stale pages.
 
-[Google restringe las consultas automáticas para medir posiciones](https://developers.google.com/search/docs/essentials/spam-policies#machine-generated-traffic). Usa la programación solo con autorización del proveedor. No hay garantía de disponibilidad, de resultados idénticos a los de un dispositivo físico ni de una frecuencia exacta.
+The default 60-minute interval is the minimum time before a finished query becomes eligible again. It is not a deadline for the entire queue. Large queues can take many hours. The Mac must be awake and the user signed in.
 
-## Desactivar los agentes
+If Google requests consent or verification, the queue pauses. Open the verification window, complete the step yourself, and close it once results are visible. A recognized results page allows the dashboard to resume the queue. Otherwise use the resume button after verification. The monitor waits at least five minutes from the challenge before making another scheduled request. It does not solve CAPTCHAs. Notifications depend on macOS permissions.
+
+[Google restricts automated rank checking](https://developers.google.com/search/docs/essentials/spam-policies#machine-generated-traffic). Only enable automated queries with the provider's permission. Service availability is not guaranteed.
+
+## Privacy and limitations
+
+Search terms, market preferences, and your network IP are visible to Google. The country setting is a preference. It does not change your IP or GPS location. Mobile mode uses an iPhone user agent and viewport. WebKit uses its own session.
+
+The latest 5,000 readings are stored in `~/Library/Application Support/SerpVista/monitor.json`. The history view shows the latest 200 matching readings. Keep this file and CSV exports private.
+
+## Disable background jobs
 
 ```sh
-launchctl bootout "gui/$(id -u)/com.dovaldev.serpvista.menu"
-mv "$HOME/Library/LaunchAgents/com.dovaldev.serpvista.menu.plist" "$HOME/Library/Application Support/SerpVista/menu.disabled.plist"
-launchctl bootout "gui/$(id -u)/com.dovaldev.serpvista.monitor"
-mv "$HOME/Library/LaunchAgents/com.dovaldev.serpvista.monitor.plist" "$HOME/Library/Application Support/SerpVista/monitor.disabled.plist"
+for job in menu monitor; do
+  label="com.dovaldev.serpvista.$job"
+  launchctl bootout "gui/$(id -u)/$label"
+  mv "$HOME/Library/LaunchAgents/$label.plist" "$HOME/Library/Application Support/SerpVista/$job.disabled.plist"
+done
 ```
 
-Puedes retirar la aplicación desde Finder. El historial local se conserva. Al reinstalar, el instalador guarda la aplicación y el agente anteriores en una carpeta de respaldo dentro del directorio de datos.
+You can then remove the application in Finder. This keeps local history intact.
 
-## Licencia
+## License
 
-MIT para el código propio. GPUI Kit y sus dependencias conservan sus licencias. Los iconos del panel proceden del catálogo Lucide incluido en GPUI Kit. Este proyecto es independiente de Google, midulive y WhatsMySerp.
+Original code is available under the MIT license. GPUI Kit and its dependencies retain their respective licenses. Dashboard icons come from the Lucide catalog bundled with GPUI Kit. SerpVista is independent of Google, midulive, and WhatsMySerp.
