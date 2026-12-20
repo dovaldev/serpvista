@@ -13,6 +13,17 @@ struct Scan: Decodable {
     let hits: [Hit]
     let manual: Bool
     let time: String
+    let measured_at: Int?
+    static let legacy:DateFormatter = {
+        let f=DateFormatter()
+        f.locale=Locale(identifier:"en_US_POSIX")
+        f.dateFormat="dd/MM/yyyy · HH:mm"
+        return f
+    }()
+    var measured:Date? {
+        if let t=measured_at,t>0 {return Date(timeIntervalSince1970:Double(t))}
+        return Self.legacy.date(from:time)
+    }
     var rank: Int? {
         hits.firstIndex { h in
             guard let host = URL(string:h.link)?.host?.lowercased().trimmingCharacters(in:CharacterSet(charactersIn:".")) else { return false }
@@ -36,6 +47,7 @@ struct Monitor: Decodable {
 struct ResultRow: Identifiable {
     var id: Query { query }
     let query: Query
+    let measured:Date?
     let label: String
     let top: Bool
     let found: Bool
@@ -47,6 +59,7 @@ struct Snapshot {
     var state = "Esperando datos"
     var detail = "Sin lecturas todavía"
     var active = false
+    var depth:Int?
     var last = "—"
     var count = 0
     var total = 0
@@ -68,17 +81,18 @@ struct Snapshot {
             if error {errors+=1}
             if !error && t.last>0 && now-t.last<max(1,d.interval == 0 ? 60 : d.interval)*60 && current != q && scan != nil {count+=1}
             let label = current == q ? "…" : error ? "!" : rank.map{"#\($0)"} ?? scan.map{$0.hits.count>=100 ? ">100" : "\($0.hits.count)/100"} ?? "—"
-            rows.append(ResultRow(query:q,label:label,top:(rank ?? 99)<=10,found:rank != nil,error:error))
+            rows.append(ResultRow(query:q,measured:scan?.measured,label:label,top:(rank ?? 99)<=10,found:rank != nil,error:error))
         }
         for site in d.domains ?? [] where !sites.contains(site) { sites.append(site) }
+        depth=d.progress?.hits.count
         active = current != nil
         if let q=current {
             state="Buscando en Google · Página \((d.progress?.pages ?? 0)+1)"
             detail="\(q.domain) · \(q.term) · \(q.market) · \(q.device)"
         } else if let p=d.progress,!d.paused {
-            state="Página \(p.pages+1) · \(p.hits.count) / 100"
+            state="Pág. \(p.pages+1) · Faltan \(100-p.hits.count) para 100"
             let time=Date(timeIntervalSince1970:Double(d.next_at ?? 0)).formatted(date:.omitted,time:.standard)
-            detail="Desde \(time) · \(p.query.term) · \(p.query.market) · \(p.query.device)"
+            detail="Desde \(time) · \(p.query.domain) · \(p.query.term) · \(p.query.market) · \(p.query.device)"
         } else {
             state=d.paused ? (d.login_required == true ? "Google pide iniciar sesión" : "En pausa") : now-d.heartbeat>660 ? "Sin señal" : count+errors<total ? "Entre consultas" : "En espera"
             detail="\(max(0,total-count-errors)) pendientes  ·  \(errors) errores  ·  Última lectura \(last)"
@@ -126,9 +140,9 @@ struct Summary:View {
                     if s.active {ProgressView().controlSize(.small)}else{Image(systemName:"waveform.path.ecg").foregroundStyle(aqua)}
                     Text(s.state).bold()
                     Spacer()
-                    Text("\(s.count) / \(s.total)").monospacedDigit()
+                    Text(s.depth.map{"\($0)/100"} ?? "\(s.count) / \(s.total)").monospacedDigit()
                 }
-                ProgressView(value:Double(s.count),total:Double(max(1,s.total))).tint(aqua)
+                ProgressView(value:Double(s.depth ?? s.count),total:Double(s.depth == nil ? max(1,s.total) : 100)).tint(aqua)
                 Text(s.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }.padding(12).background(aqua.opacity(0.09),in:RoundedRectangle(cornerRadius:12))
             Picker("Dominio",selection:$model.site){
@@ -144,7 +158,14 @@ struct Summary:View {
                 LazyVStack(spacing:0){
                     ForEach(rows){item in
                         HStack{
-                            Text(item.query.term).lineLimit(1).help(item.query.term)
+                            VStack(alignment:.leading,spacing:2) {
+                                Text(item.query.term).lineLimit(1).help(item.query.term)
+                                if let date=item.measured {
+                                    Text("Hace \(date,style:.relative)").environment(\.locale,Locale(identifier:"es_ES")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                } else {
+                                    Text("Sin lectura").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                             Spacer()
                             Text(item.query.market).font(.caption).foregroundStyle(.secondary)
                             Image(systemName:item.query.mobile ? "iphone":"desktopcomputer").frame(width:20).help(item.query.device)

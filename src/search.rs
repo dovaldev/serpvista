@@ -20,6 +20,8 @@ pub struct Hit {
 pub struct Scan {
     pub query: Query,
     pub time: String,
+    #[serde(default)]
+    pub measured_at: i64,
     pub manual: bool,
     pub hits: Vec<Hit>,
 }
@@ -225,6 +227,7 @@ mod tests {
             query: q,
             hits: pasted("https://a.org\nhttps://sub.example.org/").unwrap(),
             time: String::new(),
+            measured_at: 0,
             manual: true,
         };
         assert_eq!(s.rank(), Some(2));

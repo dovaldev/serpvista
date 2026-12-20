@@ -209,10 +209,12 @@ impl Data {
             .map(|t| t.query.clone())
     }
     pub fn record(&mut self, q: Query, hits: Vec<Hit>, manual: bool) -> Option<String> {
+        let measured = Local::now();
         let scan = Scan {
+            measured_at: measured.timestamp(),
             manual,
             query: q.clone(),
-            time: Local::now().format("%d/%m/%Y · %H:%M").to_string(),
+            time: measured.format("%d/%m/%Y · %H:%M").to_string(),
             hits,
         };
         let message = self.scans(&q).find(|s| s.manual == manual).and_then(|old| {

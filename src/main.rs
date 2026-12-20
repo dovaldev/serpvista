@@ -83,6 +83,68 @@ struct View {
     source: String,
     seed: Option<Query>,
 }
+fn duration(seconds: i64) -> String {
+    let n = seconds.max(0);
+    match n {
+        0..=59 => format!("{n} s"),
+        60..=3599 => format!("{} min", n / 60),
+        3600..=86399 => format!("{} h {} min", n / 3600, n / 60 % 60),
+        _ => format!("{} d {} h", n / 86400, n / 3600 % 24),
+    }
+}
+fn age(scan: Option<&Scan>, now: i64) -> String {
+    let Some(s) = scan else {
+        return "Sin lectura".into();
+    };
+    let stamp = if s.measured_at > 0 {
+        Some(s.measured_at)
+    } else {
+        chrono::NaiveDateTime::parse_from_str(&s.time, "%d/%m/%Y · %H:%M")
+            .ok()
+            .and_then(|dt| dt.and_local_timezone(chrono::Local).earliest())
+            .map(|dt| dt.timestamp())
+    };
+    stamp
+        .map(|t| format!("hace {}", duration(now - t)))
+        .unwrap_or_else(|| s.time.clone())
+}
+fn remaining(hits: usize, pages: usize, wait: i64) -> String {
+    let left = 100usize.saturating_sub(hits);
+    if hits == 0 || pages == 0 || left == 0 {
+        return format!("Faltan {left} para 100");
+    }
+    let more = (left * pages).div_ceil(hits);
+    if pages + more > 20 {
+        return format!("Faltan {left} para 100");
+    }
+    let seconds = wait.max(0) + (more as i64 - 1) * (store::SPACING + 15) + 15;
+    format!(
+        "Faltan {left} para 100 · ≈ {} min al ritmo actual",
+        (seconds + 59) / 60
+    )
+}
+#[::core::prelude::v1::test]
+fn live_timing() {
+    assert_eq!(duration(-2), "0 s");
+    assert_eq!(duration(59), "59 s");
+    assert_eq!(duration(60), "1 min");
+    assert_eq!(duration(3660), "1 h 1 min");
+    assert_eq!(duration(94000), "1 d 2 h");
+    assert_eq!(
+        remaining(54, 6, 60),
+        "Faltan 46 para 100 · ≈ 10 min al ritmo actual"
+    );
+    assert_eq!(remaining(0, 0, 10), "Faltan 100 para 100");
+    let mut s:Scan=serde_json::from_str(r#"{"query":{"domain":"example.org","term":"test","market":"en-US","mobile":false,"city":""},"hits":[],"time":"20/12/2026 · 12:17","manual":false}"#).unwrap();
+    let now = chrono::NaiveDateTime::parse_from_str("2026-12-20 12:20", "%Y-%m-%d %H:%M")
+        .unwrap()
+        .and_local_timezone(chrono::Local)
+        .unwrap()
+        .timestamp();
+    assert_eq!(age(Some(&s), now), "hace 3 min");
+    s.measured_at = now - 9;
+    assert_eq!(age(Some(&s), now), "hace 9 s");
+}
 fn reading(d: &Data, q: &Query) -> Option<Scan> {
     d.progress
         .as_ref()
@@ -92,6 +154,7 @@ fn reading(d: &Data, q: &Query) -> Option<Scan> {
             hits: p.hits.clone(),
             manual: false,
             time: "En curso".into(),
+            measured_at: 0,
         })
         .or_else(|| d.scans(q).find(|s| !s.manual).cloned())
 }
@@ -941,8 +1004,77 @@ impl Render for View {
                     && d.scans(&t.query).any(|s| !s.manual)
             })
             .count();
-        let ratio = done as f32 / total.max(1) as f32;
+
         let progress = d.progress.as_ref();
+        let ratio = progress.map_or(done as f32 / total.max(1) as f32, |p| {
+            p.hits.len().min(100) as f32 / 100.
+        });
+        let mut queue: Vec<_> = d
+            .tracks
+            .iter()
+            .filter(|t| {
+                (t.last == 0 || now - t.last >= i64::from(d.minutes()) * 60)
+                    && !progress.is_some_and(|p| p.query == t.query)
+                    && d.priority.as_ref() != Some(&t.query)
+            })
+            .collect();
+        queue.sort_by_key(|t| t.last);
+        let schedule = |t: &Track| -> (String, String) {
+            let q = &t.query;
+            if let Some(p) = progress.filter(|p| &p.query == q) {
+                let status = if d.paused {
+                    "En pausa"
+                } else if !active {
+                    "Sin señal"
+                } else {
+                    "En curso"
+                };
+                return (
+                    status.into(),
+                    format!(
+                        "{} leídos · faltan {} para 100",
+                        p.hits.len(),
+                        100usize.saturating_sub(p.hits.len())
+                    ),
+                );
+            }
+            let priority = d.priority.as_ref() == Some(q);
+            let slot = if priority {
+                Some(0)
+            } else {
+                queue
+                    .iter()
+                    .position(|t| &t.query == q)
+                    .map(|i| i + usize::from(d.priority.is_some()))
+            };
+            let Some(i) = slot else {
+                let delay = t.last + i64::from(d.minutes()) * 60 - now;
+                return (
+                    String::new(),
+                    format!("Vuelve a la cola en {}", duration(delay)),
+                );
+            };
+            let label = if priority {
+                "Prioridad".into()
+            } else {
+                format!("Cola · {}", i + 1)
+            };
+            let eta = if d.paused {
+                "En pausa".into()
+            } else if !active {
+                "Sin señal".into()
+            } else {
+                // At least one request per preceding query and one more for an unfinished page sequence.
+                let ahead = i as i64 + i64::from(progress.is_some() && current.is_none());
+                let seconds = (d.next_at - now).max(0) + ahead * SPACING;
+                if seconds == 0 {
+                    "Próximo turno".into()
+                } else {
+                    format!("Espera mínima de {}", duration(seconds))
+                }
+            };
+            (label, eta)
+        };
         let when = chrono::DateTime::from_timestamp(d.next_at.max(now), 0)
             .map(|t| {
                 t.with_timezone(&chrono::Local)
@@ -999,7 +1131,8 @@ impl Render for View {
                     p.hits.len()
                 ),
                 format!(
-                    "Desde {when} · {} · {} · {}",
+                    "{} · {} · {} · {}",
+                    p.query.domain,
                     p.query.term,
                     p.query.market,
                     p.query.device()
@@ -1044,7 +1177,7 @@ impl Render for View {
                         .child(state.child(caption))
                         .child(muted(detail).flex_1().truncate())
                         .child(muted(format!(
-                            "{done}/{total} recientes · Errores {errors}"
+                            "{pending} pendientes de {total} · {errors} errores"
                         ))),
                 )
                 .child(
@@ -1062,6 +1195,47 @@ impl Render for View {
                         ),
                 ),
         );
+        if let Some(p) = progress {
+            let q = p.query.clone();
+            let wait = (d.next_at - now).max(0);
+            let next = if current.is_some() {
+                "Leyendo página".into()
+            } else if wait > 0 {
+                format!("Próxima página en ≥ {wait} s")
+            } else {
+                "Próximo turno".into()
+            };
+            let timing = if active && !d.paused {
+                format!(
+                    "{} · {} transcurridos · {}",
+                    next,
+                    duration(now - p.since),
+                    remaining(
+                        p.hits.len(),
+                        p.pages,
+                        if current.is_some() { 0 } else { wait }
+                    )
+                )
+            } else {
+                format!("{} · {} · {} · {}", q.domain, q.term, q.place(), q.device())
+            };
+            content = content.child(
+                row().child(muted(timing).flex_1().truncate()).child(
+                    button(
+                        "live-results",
+                        format!("Ver lectura · {}/100", p.hits.len()),
+                        false,
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.fill(&q, w, cx);
+                        v.selected = reading(&v.data, &q);
+                        v.tab = 1;
+                        v.status.clear();
+                        cx.notify()
+                    })),
+                ),
+            );
+        }
         if d.chrome && (0..60).contains(&(now - d.chrome_returned)) && !d.paused {
             content=content.child(muted("Chrome ha devuelto el control a SerpVista. El monitor usará ese perfil en la próxima búsqueda."));
         }
@@ -1161,7 +1335,7 @@ impl Render for View {
                         continue;
                     }
                     count += 1;
-                    let mut scans = d.scans(q);
+                    let mut scans = d.scans(q).filter(|s| !s.manual);
                     let latest = scans.next();
                     let prior = scans.next();
                     if latest.is_some() {
@@ -1170,8 +1344,8 @@ impl Render for View {
                     if latest.and_then(Scan::rank).is_some_and(|n| n <= 10) {
                         top += 1
                     }
-                    let position = if current == Some(q) {
-                        "Buscando".into()
+                    let position = if let Some(p) = progress.filter(|p| &p.query == q) {
+                        format!("{}/100", p.hits.len())
                     } else if !t.error.is_empty() {
                         "Revisar".into()
                     } else {
@@ -1181,6 +1355,7 @@ impl Render for View {
                     let query = q.clone();
                     let remove = q.clone();
                     let to_edit = q.clone();
+                    let (turn, eta) = schedule(t);
                     list = list.child(
                         line()
                             .child(
@@ -1189,7 +1364,8 @@ impl Render for View {
                                     .flex_1()
                                     .min_w_0()
                                     .child(div().truncate().child(q.term.clone()))
-                                    .child(muted(q.domain.clone()).truncate()),
+                                    .child(muted(format!("{} · {}",q.domain,age(latest,now))).truncate())
+                                    .child(muted(eta).text_size(px(12.)).truncate()),
                             )
                             .child(cell(q.place(), 98.))
                             .child(cell(q.device(), 80.))
@@ -1198,11 +1374,11 @@ impl Render for View {
                             } else {
                                 0xdfbc98
                             })))
-                            .child(cell(previous, 77.))
+                            .child(col().gap_0().child(cell(previous, 77.)).child(muted(turn).text_size(px(11.))))
                             .child(button(("view", i), "Ver", false).on_click(cx.listener(
                                 move |v, _, w, cx| {
                                     v.fill(&query, w, cx);
-                                    v.selected = v.data.scans(&query).next().cloned();
+                                    v.selected = reading(&v.data,&query);
                                     v.status = v
                                         .data
                                         .tracks
@@ -1286,6 +1462,7 @@ impl Render for View {
                     .collect::<Vec<_>>();
                 let mut groups = Vec::new();
                 let mut best = None;
+                let mut complete = 0;
                 let mut measured = 0;
                 let mut top = 0;
                 for t in &tracks {
@@ -1306,6 +1483,9 @@ impl Render for View {
                     }
                     if let Some(s) = d.scans(q).find(|s| !s.manual) {
                         measured += 1;
+                        if s.rank().is_some() || s.hits.len() >= 100 {
+                            complete += 1
+                        }
                         if let Some(rank) = s.rank() {
                             if rank <= 10 {
                                 top += 1
@@ -1324,8 +1504,8 @@ impl Render for View {
                     ),
                     (
                         I::Activity,
-                        "Mediciones",
-                        format!("{measured} / {}", tracks.len()),
+                        "Concluyentes",
+                        format!("{complete} / {}", tracks.len()),
                         MINT,
                     ),
                     (
@@ -1364,7 +1544,10 @@ impl Render for View {
                                 .child("Posiciones en Google"),
                         )
                         .child(div().flex_1())
-                        .child(muted("Última lectura · IP local · Móvil simulado")),
+                        .child(muted(format!(
+                            "{} parciales · IP local · Móvil simulado",
+                            measured - complete
+                        ))),
                 );
                 let mut headings = line().child(muted("Palabra clave").flex_1());
                 for (market, icon, label) in [
@@ -1452,6 +1635,7 @@ impl Render for View {
                         } else {
                             ("En cola".into(), DIM, 0x2c3036)
                         };
+                        let (turn, _) = schedule(t);
                         item = item.child(
                             div()
                                 .id(("pos", i * 4 + j))
@@ -1464,6 +1648,15 @@ impl Render for View {
                                 .text_color(rgb(color))
                                 .hover(|s| s.bg(rgb(0x424b54)))
                                 .child(text)
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(0xc0c9d1))
+                                        .child(age(last, now)),
+                                )
+                                .when(!turn.is_empty(), |el| {
+                                    el.child(div().text_size(px(11.)).child(turn))
+                                })
                                 .child(
                                     div()
                                         .mt_1()
@@ -1499,7 +1692,7 @@ impl Render for View {
                 if groups.is_empty() {
                     list = list.child(muted("Añade tu primera palabra clave para empezar."))
                 }
-                list=list.child(muted("Barra = resultados leídos de 100 · ! = lectura interrumpida · Pulsa para ver los enlaces.").mt_3());
+                list=list.child(muted("Concluyente = dominio encontrado o 100 resultados leídos · ! = interrupción · Pulsa para ver los enlaces.").mt_3());
             }
             1 => {
                 if let Some(s) = &self.selected {
@@ -1877,6 +2070,7 @@ fn main() {
                             v.site = Some(name.clone());
                             v.fields[0].update(cx, |f, cx| f.set_value(name, w, cx));
                         }
+                        let window = w.window_handle();
                         cx.spawn(async move |this, cx| {
                             let mut last = None;
                             let mut elapsed = 0;
@@ -1900,6 +2094,7 @@ fn main() {
                                             || v.data
                                                 .scanning(chrono::Local::now().timestamp())
                                                 .is_some()
+                                            || cx.active_window() == Some(window)
                                             || elapsed % 30 == 0
                                         {
                                             cx.notify()
